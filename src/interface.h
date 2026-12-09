@@ -35,7 +35,9 @@ class qt_event_filter : public QObject {
 	QPointer<QWidget> held_shift_widget; // A hotkey edit field whose lone shift key press we are holding back, see handle_hotkey_edit_key.
 	std::unique_ptr<QKeyEvent> held_shift_press;
 	bool replaying_shift;
+	bool forwarding_menu_key; // Set while handle_menu_key passes an arrow key on to a menu, so that the filter lets it through.
 	bool handle_hotkey_edit_key(QWidget* edit, QEvent* event);
+	bool handle_menu_key(QWidget* menu, QKeyEvent* event); // menu is a QMenu or QMenuBar.
 public:
 	qt_event_filter(QObject* parent, bool debug = false);
 protected:

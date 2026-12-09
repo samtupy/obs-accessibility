@@ -39,6 +39,7 @@
 #include <QListWidget>
 #include <QMainWindow>
 #include <QMouseEvent>
+#include <QMenu>
 #include <QMenuBar>
 #include <QObject>
 #include <QPushButton>
@@ -487,7 +488,7 @@ void build_hotkey_tree(QWidget* page) {
 	update_hotkey_tree(tree, true);
 }
 
-qt_event_filter::qt_event_filter(QObject* parent, bool debug) : QObject(parent), debug(debug), replaying_shift(false) {}
+qt_event_filter::qt_event_filter(QObject* parent, bool debug) : QObject(parent), debug(debug), replaying_shift(false), forwarding_menu_key(false) {}
 bool qt_event_filter::handle_hotkey_edit_key(QWidget* edit, QEvent* event) {
 	// OBSHotkeyEdit records a lone press of shift as a binding, so pressing shift+tab to move backwards out of a hotkey field would replace that field's binding with shift. We hold the shift press back until we know what follows it. Tab means navigation, so the press is simply dropped. Any other key gets combined with shift by OBS regardless, because it reads the modifiers from that key's own event. Releasing shift by itself replays the held press, so binding shift alone still works.
 	if (replaying_shift) return false;
@@ -520,6 +521,39 @@ bool qt_event_filter::handle_hotkey_edit_key(QWidget* edit, QEvent* event) {
 	}
 	return false;
 }
+bool qt_event_filter::handle_menu_key(QWidget* menu, QKeyEvent* event) {
+	// Qt's style lets the arrow keys stop on disabled menu items and menu bar entries, such as paste with nothing to paste or Profile while an output is active, but screen readers say nothing for them, so arrowing seems to go dead. Pass the key on until it lands on an enabled item, which keeps Qt's own wrapping, scrolling and submenu behavior. Left and right in a menu opened from the menu bar move along the menu bar, which then has the keyboard.
+	int key = event->key();
+	bool vertical = (key == Qt::Key_Up || key == Qt::Key_Down) && qobject_cast<QMenu*>(menu), horizontal = key == Qt::Key_Left || key == Qt::Key_Right;
+	QMainWindow* main = horizontal? static_cast<QMainWindow*>(obs_frontend_get_main_window()) : nullptr;
+	QMenuBar* bar = main? main->menuBar() : nullptr;
+	if (forwarding_menu_key || !(vertical || bar) || (event->modifiers() & ~Qt::KeypadModifier)) return false;
+	forwarding_menu_key = true;
+	QWidget* target = menu;
+	QAction* first_disabled = nullptr;
+	while (true) {
+		unique_ptr<QEvent> copy(event->clone());
+		QApplication::sendEvent(target, copy.get());
+		QAction* active = vertical? static_cast<QMenu*>(menu)->activeAction() : bar->activeAction();
+		if (!active || active->isEnabled() || active == first_disabled) break;
+		if (!first_disabled) first_disabled = active;
+		if (!vertical) target = bar; // A menu left by moving along the menu bar has closed.
+	}
+	forwarding_menu_key = false;
+	return true;
+}
+void focus_shown_menu(QMenu* menu) {
+	// Qt reports a popup menu opening to UI Automation with nothing but a sound, and selects no item in a context menu, so screen readers stay silent until an arrow key is pressed. Select the first item the way the down arrow would, so it gets announced. Queued because menus opened from the menu bar by keyboard select their first item only after showing.
+	QPointer<QMenu> guard(menu);
+	QMetaObject::invokeMethod(menu, [guard]() {
+		if (!guard || !guard->isVisible() || guard->activeAction() || QApplication::activePopupWidget() != guard) return;
+		for (QWidget* widget : QApplication::topLevelWidgets()) {
+			if (widget != guard && widget->isVisible() && qobject_cast<QMenu*>(widget)) return; // A submenu opened by hovering its parent item, which should not take the selection from the mouse.
+		}
+		QKeyEvent down(QEvent::KeyPress, Qt::Key_Down, Qt::NoModifier);
+		QApplication::sendEvent(guard, &down);
+	}, Qt::QueuedConnection);
+}
 bool qt_event_filter::eventFilter(QObject* watched, QEvent* event) {
 	// This filter sees every event in the application, so each case does its cheapest checks first and most events fall straight through the switch.
 	QEvent::Type type = event->type();
@@ -532,7 +566,14 @@ bool qt_event_filter::eventFilter(QObject* watched, QEvent* event) {
 		case QEvent::KeyPress:
 		case QEvent::KeyRelease:
 		case QEvent::FocusOut:
-			if (watched->isWidgetType() && watched->inherits("OBSHotkeyEdit")) return handle_hotkey_edit_key(static_cast<QWidget*>(watched), event);
+			if (!watched->isWidgetType()) break;
+			if (watched->inherits("OBSHotkeyEdit")) return handle_hotkey_edit_key(static_cast<QWidget*>(watched), event);
+			if (type == QEvent::KeyPress && (qobject_cast<QMenu*>(watched) || qobject_cast<QMenuBar*>(watched))) {
+				return handle_menu_key(static_cast<QWidget*>(watched), static_cast<QKeyEvent*>(event));
+			}
+			break;
+		case QEvent::Show:
+			if (QMenu* menu = qobject_cast<QMenu*>(watched)) focus_shown_menu(menu);
 			break;
 		case QEvent::ChildAdded: {
 			// Item views parent the widgets they embed in their rows to their viewport.
