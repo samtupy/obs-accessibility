@@ -120,6 +120,10 @@ bool init_audio(obs_data_t* settings) {
 		if (!src) return false;
 		obs_source_set_monitoring_type(src, OBS_MONITORING_TYPE_MONITOR_ONLY);
 	}
+	if (g_audio_event_sources.empty() || g_audio_event_sources.back()->source != src) {
+		obs_source_release(src); // OBS returns a source even when our create callback failed, in which case it has no event_source_data.
+		return false;
+	}
 	g_audio_event_source = g_audio_event_sources.back();
 	g_audio_event_source->global_events = true;
 	obs_source_inc_active(src);
@@ -141,7 +145,7 @@ bool play(const string& earcon) {
 	if (!event) return false;
 	for (event_source_data* src : g_audio_event_sources) {
 		if (!get_property_bool("sound", src->source) || event->get_muted(src->source)) continue;
-		string config_path = get_property_string("earcon_path");
+		string config_path = get_property_string("earcon_path", src->source);
 		if (config_path.empty()) {
 			char* tmp = obs_module_file("earcon");
 			if (!tmp) continue;
@@ -151,7 +155,8 @@ bool play(const string& earcon) {
 		for (const char** extension = g_audio_extensions; *extension; ++extension) {
 			filesystem::path path = filesystem::path(config_path) / string(earcon + *extension);
 			if (!filesystem::is_regular_file(path)) continue;
-			success = ma_engine_play_sound(&*src->engine, path.string().c_str(), nullptr) == MA_SUCCESS;
+			if (ma_engine_play_sound(&*src->engine, path.string().c_str(), nullptr) == MA_SUCCESS) success = true;
+			break;
 		}
 	}
 	return success;

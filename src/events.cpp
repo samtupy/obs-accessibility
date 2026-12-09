@@ -140,7 +140,6 @@ void register_event_types() {
 	new event_type("source_transition_video_stop", "source");
 	new event_type("source_transition_stop", "source");
 	new event_type("channel_change", "source");
-	new event_type("channel_change", "source");
 	new event_type("hotkey_layout_change", "");
 	new event_type("hotkey_register", "hotkey");
 	new event_type("hotkey_unregister", "hotkey");

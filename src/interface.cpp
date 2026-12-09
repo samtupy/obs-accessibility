@@ -171,16 +171,18 @@ bool on_hk_window_hide(void* data, obs_hotkey_pair_id id, obs_hotkey_t *hotkey, 
 	QMainWindow* win = static_cast<QMainWindow*>(obs_frontend_get_main_window());
 	if (!pressed || !win || !win->isVisible()) return false;
 	if (win->menuBar()->hasFocus()) return false;
-	win->showMinimized();
+	QMetaObject::invokeMethod(win, [win]() { win->showMinimized(); }, Qt::QueuedConnection); // Hotkey callbacks run on the OBS hotkey thread, but widgets may only be touched from the UI thread.
 	return true;
 }
 bool on_hk_window_show(void* data, obs_hotkey_pair_id id, obs_hotkey_t *hotkey, bool pressed) {
 	QMainWindow* win = static_cast<QMainWindow*>(obs_frontend_get_main_window());
 	if (!pressed || !win || win->isVisible()) return false;
-	win->raise();
-	win->show();
-	win->activateWindow();
-	win->setWindowState((win->windowState() & ~Qt::WindowMinimized) | Qt::WindowActive);
+	QMetaObject::invokeMethod(win, [win]() {
+		win->raise();
+		win->show();
+		win->activateWindow();
+		win->setWindowState((win->windowState() & ~Qt::WindowMinimized) | Qt::WindowActive);
+	}, Qt::QueuedConnection);
 	return true;
 }
 void on_hotkey_bindings_changed(void* param, calldata_t* data) {
@@ -196,7 +198,7 @@ void on_hotkey_bindings_changed(void* param, calldata_t* data) {
 		else obs_data_erase(hotkeys, obs_hotkey_get_name(hotkey));
 	}
 	QMainWindow* win = static_cast<QMainWindow*>(obs_frontend_get_main_window());
-	win->menuBar()->setNativeMenuBar(true);
+	if (win) QMetaObject::invokeMethod(win, [win]() { win->menuBar()->setNativeMenuBar(true); }, Qt::QueuedConnection);
 }
 void init_interface() {
 	obs_frontend_add_tools_menu_item(obs_module_text("props.show"), on_global_properties, nullptr);

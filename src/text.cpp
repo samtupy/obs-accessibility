@@ -69,7 +69,7 @@ string get_obs_variables(string variable, const calldata_t* data = nullptr, cons
 		pos = find_unescaped(conditionals, ":");
 		if (pos == string::npos) pos = conditionals.size();
 		if_true = conditionals.substr(0, pos);
-		if_false = conditionals.substr(pos + 1);
+		if_false = pos < conditionals.size()? conditionals.substr(pos + 1) : "";
 	}
 	if (variable.starts_with("scene.")) {
 		obs_source_t* scene = obs_frontend_get_current_scene();
@@ -108,10 +108,10 @@ string replace_obs_variables(string text, const calldata_t* data) {
 			if (!brace_level) replacement_start = i;
 			brace_level += 1;
 		} else if (c == '}') {
-			brace_level -= 1;
-			if (brace_level) continue;
-			text.replace(replacement_start, i - replacement_start + 1, get_obs_variables(text.substr(replacement_start + 1, i - replacement_start -1), data));
-			i = replacement_start -1;
+			if (!brace_level || --brace_level) continue;
+			string replacement = get_obs_variables(text.substr(replacement_start + 1, i - replacement_start -1), data);
+			text.replace(replacement_start, i - replacement_start + 1, replacement);
+			i = replacement_start + replacement.size() - 1; // Continue after the inserted text so that braces within variable values such as source names are never expanded, which could otherwise loop forever.
 		}
 	}
 	return text;

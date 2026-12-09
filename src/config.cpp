@@ -80,7 +80,7 @@ bool on_event_edit_cancel(obs_properties_t* settings, obs_property_t* property, 
 }
 void event_source_defaults(obs_data_t* settings) {
 	obs_data_set_default_bool(settings, "speech", true);
-	obs_data_set_default_bool(settings, "speech_interrupt", "false");
+	obs_data_set_default_bool(settings, "speech_interrupt", false);
 	obs_data_set_default_bool(settings, "sound", true);
 	obs_data_set_default_string(settings, "earcon_path", "");
 }
@@ -174,11 +174,11 @@ OBSDataAutoRelease get_event_config(const string& event_id, obs_source_t* source
 	return event;
 }
 bool get_event_bool(const string& event_id, const string& key, bool default_value, obs_source_t* source) {
-	OBSDataAutoRelease event = get_event_config(event_id);
+	OBSDataAutoRelease event = get_event_config(event_id, source);
 	return event? obs_data_get_bool(event, key.c_str()) : default_value;
 }
 string get_event_string(const string& event_id, const string& key, const string& default_value, obs_source_t* source) {
-	OBSDataAutoRelease event = get_event_config(event_id);
+	OBSDataAutoRelease event = get_event_config(event_id, source);
 	const char* str = event? obs_data_get_string(event, key.c_str()) : nullptr;
 	return str? str : default_value;
 }
