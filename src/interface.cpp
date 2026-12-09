@@ -275,6 +275,59 @@ void label_focused_field(QWidget* field) {
 	if (!label) label = find_form_label(field);
 	if (label) name_field_from_label(field, label);
 }
+// OBS's audio mixer dock reorders its focus chain whenever it re-sorts its volume controls, and leaves the last source's controls in a loop with the mixer's scroll area, trapping tab. So inside the mixer, tab moves through its controls in layout order, and leaves the mixer for whatever precedes or follows it in the focus chain.
+bool is_tab_stop(QWidget* widget) { return (widget->focusPolicy() & Qt::TabFocus) && !widget->focusProxy() && widget->isVisible() && widget->isEnabled(); }
+void collect_tab_order(QLayout* layout, vector<QWidget*>& out);
+void collect_tab_order(QWidget* widget, vector<QWidget*>& out) {
+	if (!widget->isVisible() || !widget->isEnabled()) return;
+	if (is_tab_stop(widget)) out.push_back(widget);
+	if (QScrollArea* scroll = qobject_cast<QScrollArea*>(widget)) {
+		if (scroll->widget()) collect_tab_order(scroll->widget(), out); // The scroll area itself stays a stop, since its context menu manages the mixer.
+	} else if (!(widget->focusPolicy() & Qt::TabFocus) && widget->layout()) collect_tab_order(widget->layout(), out);
+}
+void collect_tab_order(QLayout* layout, vector<QWidget*>& out) {
+	for (int i = 0; i < layout->count(); i++) {
+		QLayoutItem* item = layout->itemAt(i);
+		if (item->widget()) collect_tab_order(item->widget(), out);
+		else if (item->layout()) collect_tab_order(item->layout(), out);
+	}
+}
+QWidget* walk_tab_order(QWidget* start, bool forward, QWidget* skip = nullptr) {
+	// The next tab stop along the focus chain, outside skip if given, or nullptr if the chain loops back to start first.
+	qsizetype limit = start->window()->findChildren<QWidget*>().size() + 1;
+	QWidget* widget = start;
+	for (qsizetype i = 0; i < limit; i++) {
+		widget = forward? widget->nextInFocusChain() : widget->previousInFocusChain();
+		if (widget == start) return nullptr;
+		if ((!skip || (widget != skip && !skip->isAncestorOf(widget))) && is_tab_stop(widget)) return widget;
+	}
+	return nullptr;
+}
+QWidget* find_mixer(QWidget* widget) {
+	while (widget && !widget->inherits("AudioMixer")) widget = widget->parentWidget();
+	return widget;
+}
+bool handle_mixer_tab(QWidget* focus, QKeyEvent* event) {
+	bool forward = event->key() == Qt::Key_Tab && !(event->modifiers() & Qt::ShiftModifier);
+	QWidget* mixer = find_mixer(focus);
+	if (!mixer) {
+		// Tabbing into the mixer would land wherever its broken focus chain leads, so enter it at its first or last control instead.
+		QWidget* next = walk_tab_order(focus, forward);
+		mixer = next? find_mixer(next) : nullptr;
+	}
+	if (!mixer || !mixer->layout()) return false;
+	vector<QWidget*> order;
+	collect_tab_order(mixer->layout(), order);
+	auto current = find(order.begin(), order.end(), focus);
+	QWidget* target = nullptr;
+	if (current == order.end()) target = order.empty()? nullptr : forward? order.front() : order.back();
+	else if (forward && current + 1 != order.end()) target = *(current + 1);
+	else if (!forward && current != order.begin()) target = *(current - 1);
+	for (QWidget* start = mixer; !target && start && !start->isWindow(); start = start->parentWidget()) target = walk_tab_order(start, forward, mixer); // Leaving the mixer, walking from an ancestor if the mixer sits in a loop.
+	if (!target) return false;
+	target->setFocus(forward? Qt::TabFocusReason : Qt::BacktabFocusReason);
+	return true;
+}
 // When a line edit loses focus it deselects its text, and Qt reports that to screen readers while focus is still on the edit, so they announce "unselected" or the deselected text before the newly focused control. Deselect first with the internal line control's signals blocked, which only silences the accessibility event, and then repaint and emit selectionChanged as Qt would have. Spin boxes and editable combo boxes pass their focus loss straight to their inner line edit, so they are handled here too.
 void deselect_silently(QObject* watched, QFocusEvent* event) {
 	if (event->reason() == Qt::ActiveWindowFocusReason || event->reason() == Qt::PopupFocusReason) return;
@@ -701,6 +754,7 @@ bool qt_event_filter::eventFilter(QObject* watched, QEvent* event) {
 			if (!watched->isWidgetType()) break;
 			if (watched->inherits("OBSHotkeyEdit")) return handle_hotkey_edit_key(static_cast<QWidget*>(watched), event);
 			if (type == QEvent::FocusOut) deselect_silently(watched, static_cast<QFocusEvent*>(event));
+			if (type == QEvent::KeyPress && (static_cast<QKeyEvent*>(event)->key() == Qt::Key_Tab || static_cast<QKeyEvent*>(event)->key() == Qt::Key_Backtab) && !(static_cast<QKeyEvent*>(event)->modifiers() & (Qt::ControlModifier | Qt::AltModifier)) && watched == QApplication::focusWidget() && handle_mixer_tab(static_cast<QWidget*>(watched), static_cast<QKeyEvent*>(event))) return true;
 			if (type == QEvent::KeyPress && (qobject_cast<QMenu*>(watched) || qobject_cast<QMenuBar*>(watched))) {
 				return handle_menu_key(static_cast<QWidget*>(watched), static_cast<QKeyEvent*>(event));
 			}
