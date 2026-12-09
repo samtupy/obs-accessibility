@@ -27,6 +27,7 @@
 #include "events.h"
 #include "interface.h"
 #include "speech.h"
+#include "template.h"
 
 using namespace std;
 
@@ -210,6 +211,17 @@ bool save_config() {
 	bfree(file);
 	obs_data_release(settings);
 	return success;
+}
+// Messages saved before config version 2 were written for the template syntax used before inja, so convert them once. This can be removed once users have had a few releases to upgrade.
+void migrate_config() {
+	OBSDataAutoRelease config = get_config();
+	if (!config || obs_data_get_int(config, "config_version") >= 2) return;
+	OBSDataAutoRelease events = obs_data_get_obj(config, "events");
+	for (obs_data_item_t* item = events? obs_data_first(events) : nullptr; item; obs_data_item_next(&item)) {
+		OBSDataAutoRelease event = obs_data_item_get_obj(item);
+		if (event && obs_data_has_user_value(event, "message")) obs_data_set_string(event, "message", convert_legacy_template(obs_data_get_string(event, "message")).c_str());
+	}
+	obs_data_set_int(config, "config_version", 2);
 }
 obs_data_t* load_config() {
 	char* file = obs_module_config_path("accessibility.json");

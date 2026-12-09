@@ -51,28 +51,47 @@ Similar to the audio, most events do not have a speech message by default. Defau
 Showing, hiding, activating or deactivating a group or scene makes OBS report the same event for every source inside it before the group or scene itself. To avoid a burst of sounds and announcements, these events wait about 25 milliseconds before being reported, and an event is skipped when a group or scene containing its source reports the same event right after it. So hiding a group is announced once, while hiding a single source inside it is still announced. This can be turned on or off per event when editing it in the accessibility settings.
 
 ### Dynamic event message content
-Many times you may want some piece of information to be spoken during an event notification. For example if you wish to hear a message when a source is muted, you might want to know the name of the source that is muted. For this reason, event messages are passed through a tiny template engine allowing you to insert dynamic content into them. ```{source.name} muted``` for example.
+Many times you may want some piece of information to be spoken during an event notification. For example if you wish to hear a message when a source is muted, you might want to know the name of the source that is muted. For this reason, event messages are templates rendered by [inja](https://github.com/pantor/inja), a template engine similar to Jinja. ```{{ source.name }} muted``` for example.
 
-Dynamic variable names are placed within braces. If you wish to actually insert a brace into the message, put a backslash (\) before it. If you want to retrieve a variable in an object, the syntax ```{object.variable}``` or ```{object.subobject.variable}``` will function at any depth in the object tree.
+Values are inserted with ```{{ value }}```, and values inside objects are reached with dots, as in ```{{ source.name }}``` or ```{{ scene.items }}```. Inja also supports conditions, loops, arithmetic and functions, so a message can depend on anything OBS knows at the moment the event happens, not just on the event itself. A few examples:
+* ```{{ source.name }} {% if source.muted %}muted{% else %}unmuted{% endif %}```
+* ```{{ source.name }} at {{ source.volume_percent }} percent```
+* ```{% if recording %}Recording, {% endif %}scene {{ scene.name }}```
+* ```{% if source("Mic").muted %}Your microphone is muted!{% endif %}```
+* ```{% for item in scene.items %}{% if item.visible %}{{ item.name }}, {% endif %}{% endfor %}```
 
-The list of available variables is growing, this is what we have available so far:
-* id: The event or string ID
-* scene: Object representing the current scene.
-* tbar: Transition bar position.
-* source: Object representing the source that this event relates to.
-* filter: Object representing the filter source that this event relates to.
+See the [inja documentation](https://pantor.github.io/inja/) for everything templates can do. If a template has an error, such as a misspelled value, the error is spoken instead of the message.
 
-Other variables may be available per event, as some attempts are made to include some data provided by OBS which this plugin does not manage.
+Every message can use these values:
+* id: The ID of the event, also available as event.id along with its display name in event.name.
+* streaming, recording, recording_paused, replay_buffer, virtualcam, studio_mode: Whether each of these is currently active.
+* scene: The current program scene.
+* preview_scene: The current preview scene in studio mode.
+* transition: The current transition.
+* scenes: A list of every scene.
+* sources: A list of every source that isn't a scene, filter or transition.
+* tbar: The transition bar position.
+* profile, scene_collection: The names of the current profile and scene collection.
+* source("name"): A function returning the source, scene or filter with the given name.
 
-The following variables are available in source objects:
-* name: The name of the source.
-* uuid: The UUID of the source, most times not worth printing.
-* typeid: The ID of the source type E. All audio monitor filters will have the same ID.
-* typename: The display name for this sources type.
-* volume: Sources volume between 0 and 1.
-* volume%: Sources volume between 0 and 100.
-* balance: Sources balance between 0 and 1.
-* balance%: Sources balance between 0 and 100.
+Events raised by OBS signals additionally receive the signal's own data, named as OBS names it. Most such events carry a source, events about filters carry the source and its filter, renaming events carry new_name and prev_name, source_volume carries the new volume, and hotkey events carry a hotkey object with a name, description and id.
+
+Sources, scenes, filters and transitions are objects with these values:
+* name, uuid: The name and unique ID of the source.
+* type_id, type_name: The ID and display name of the source's type, for example all audio monitor filters share a type.
+* kind: input, filter, transition, scene or group.
+* volume, volume_percent, volume_db: The volume between 0 and 1, between 0 and 100 and in decibels.
+* balance, balance_percent: The balance between 0 and 1 and between 0 and 100.
+* muted, active, showing, enabled, audio: Whether the source is muted, active in the program output, showing anywhere, enabled and whether it has audio.
+* monitoring: none, monitor_only or monitor_and_output.
+* sync_offset: The audio sync offset in milliseconds.
+* width, height: The size of the source.
+* settings: The source's settings, as stored by its type.
+* filters: A list of the source's filters.
+* parent: For a filter, the source it belongs to.
+* items: For a scene or group, a list of its sources from the top down, each also having visible and locked values.
+
+Messages written for the simpler template syntax of earlier versions, such as ```{source.name}```, are converted to the new syntax automatically the first time a newer version of the plugin loads.
 
 ## Window visibility hotkey
 
@@ -98,7 +117,6 @@ Some of my future hopes for this plugin include:
 * Volume meter events, allowing sound or speech notifications when volume of incoming audio changes.
 * Potentially look into making custom browser docks properly accessible.
 * Simple tone playback as well as sound files to make defining different audio per event a bit easier.
-* Many more template variables for event speech messages.
 * Invisible interface allowing manipulation of sources and basic controls from any window.
 * Various hotkey registrations to report status information.
 * More efficient way of fixing QT dialogs that don't end up getting fixed in OBS itself, the event filter method we are using now can get a bit redundant.

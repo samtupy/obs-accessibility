@@ -35,3 +35,4 @@ bool get_event_bool(const std::string& event_id, const std::string& key, bool de
 std::string get_event_string(const std::string& event_id, const std::string& key, const std::string& default_value = "", obs_source_t* source = nullptr);
 bool save_config(); // Call once when app begins to exit, before shutdown_audio().
 obs_data_t* load_config(); // Call once on module load and pass return value to init_audio().
+void migrate_config(); // Call once after init_audio() has restored the saved configuration.

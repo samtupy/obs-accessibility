@@ -30,10 +30,12 @@
 #include <obs.hpp>
 #include <obs-frontend-api.h>
 #include <obs-source.h>
+#include <callback/decl.h>
 #include "audio.h"
 #include "config.h"
 #include "events.h"
 #include "speech.h"
+#include "template.h"
 #include "text.h"
 
 using namespace std;
@@ -45,7 +47,15 @@ event_type::event_type(obs_frontend_event event, const std::string& id) : id(id)
 	g_event_types[id] = this;
 	g_frontend_event_types[event] = this;
 }
-event_type::event_type(const std::string& id, const std::string& primary_data, bool coalesce) : id(id), has_event(false), primary_data(primary_data), coalesce_default(coalesce) {
+event_type::event_type(const std::string& declaration, bool coalesce) : has_event(false), coalesce_default(coalesce) {
+	decl_info info = {};
+	if (!parse_decl_string(&info, declaration.c_str())) throw runtime_error(format("invalid signal declaration {}", declaration));
+	id = info.name;
+	for (size_t i = 0; i < info.params.num; i++) {
+		params.push_back({info.params.array[i].name, info.params.array[i].type});
+		if (primary_data.empty() && params.back().type == CALL_PARAM_TYPE_PTR) primary_data = params.back().name;
+	}
+	decl_info_free(&info);
 	g_event_types[id] = this;
 }
 string event_type::get_id() const { return id; }
@@ -71,6 +81,7 @@ string event_type::get_primary_data() const {
 	if (has_event) throw runtime_error(format("{} is not a signal", id));
 	return primary_data;
 }
+const vector<event_param>& event_type::get_params() const { return params; }
 event_type* get_event_type(obs_frontend_event event) {
 	if (!g_frontend_event_types.contains(event)) return nullptr;
 	return g_frontend_event_types[event];
@@ -129,36 +140,36 @@ void register_event_types() {
 	new event_type(OBS_FRONTEND_EVENT_SCREENSHOT_TAKEN, "screenshot_taken");
 	new event_type(OBS_FRONTEND_EVENT_CANVAS_ADDED, "canvas_added");
 	new event_type(OBS_FRONTEND_EVENT_CANVAS_REMOVED, "canvas_removed");
-	new event_type("source_create", "source");
-	new event_type("source_destroy", "source");
-	new event_type("source_remove", "source");
-	new event_type("source_update", "source");
-	new event_type("source_save", "source");
-	new event_type("source_load", "source");
-	new event_type("source_activate", "source", true);
-	new event_type("source_deactivate", "source", true);
-	new event_type("source_show", "source", true);
-	new event_type("source_hide", "source", true);
-	new event_type("source_rename", "source");
-	new event_type("source_volume", "source");
-	new event_type("source_audio_activate", "source");
-	new event_type("source_audio_deactivate", "source");
-	new event_type("source_filter_add", "source");
-	new event_type("source_filter_remove", "source");
-	new event_type("source_transition_start", "source");
-	new event_type("source_transition_video_stop", "source");
-	new event_type("source_transition_stop", "source");
-	new event_type("channel_change", "source");
-	new event_type("hotkey_layout_change", "");
-	new event_type("hotkey_register", "hotkey");
-	new event_type("hotkey_unregister", "hotkey");
-	new event_type("hotkey_bindings_changed", "hotkey");
-	new event_type("canvas_create", "canvas");
-	new event_type("canvas_remove", "canvas");
-	new event_type("canvas_destroy", "canvas");
-	new event_type("canvas_video_reset", "canvas");
-	new event_type("canvas_rename", "canvas");
-	new event_type("video_reset", "");
+	new event_type("void source_create(ptr source)");
+	new event_type("void source_destroy(ptr source)");
+	new event_type("void source_remove(ptr source)");
+	new event_type("void source_update(ptr source)");
+	new event_type("void source_save(ptr source)");
+	new event_type("void source_load(ptr source)");
+	new event_type("void source_activate(ptr source)", true);
+	new event_type("void source_deactivate(ptr source)", true);
+	new event_type("void source_show(ptr source)", true);
+	new event_type("void source_hide(ptr source)", true);
+	new event_type("void source_rename(ptr source, string new_name, string prev_name)");
+	new event_type("void source_volume(ptr source, in out float volume)");
+	new event_type("void source_audio_activate(ptr source)");
+	new event_type("void source_audio_deactivate(ptr source)");
+	new event_type("void source_filter_add(ptr source, ptr filter)");
+	new event_type("void source_filter_remove(ptr source, ptr filter)");
+	new event_type("void source_transition_start(ptr source)");
+	new event_type("void source_transition_video_stop(ptr source)");
+	new event_type("void source_transition_stop(ptr source)");
+	new event_type("void channel_change(int channel, in out ptr source, ptr prev_source)");
+	new event_type("void hotkey_layout_change()");
+	new event_type("void hotkey_register(ptr hotkey)");
+	new event_type("void hotkey_unregister(ptr hotkey)");
+	new event_type("void hotkey_bindings_changed(ptr hotkey)");
+	new event_type("void canvas_create(ptr canvas)");
+	new event_type("void canvas_remove(ptr canvas)");
+	new event_type("void canvas_destroy(ptr canvas)");
+	new event_type("void canvas_video_reset(ptr canvas)");
+	new event_type("void canvas_rename(ptr canvas, string new_name, string prev_name)");
+	new event_type("void video_reset()");
 }
 void unregister_event_types() {
 	for (auto i : g_event_types) delete i.second;
@@ -186,7 +197,7 @@ void on_event(obs_frontend_event event, void*) {
 	if (!event_obj) return;
 	play(event_obj->get_id());
 	if (!get_property_bool("speech")) return;
-	string text = replace_obs_variables(event_obj->get_message(), nullptr);
+	string text = render_message(event_obj->get_message(), event_obj, nullptr);
 	if (text.empty()) return;
 	speak(text, get_property_bool("speech_interrupt"));
 }
@@ -233,7 +244,7 @@ void on_signal(void*, const char* signal_name, calldata_t* data) {
 	if (!g_receive_events) return;
 	event_type* event_obj = get_event_type(signal_name);
 	if (!event_obj) return;
-	string text = get_property_bool("speech")? replace_obs_variables(event_obj->get_message(), data) : "";
+	string text = get_property_bool("speech")? render_message(event_obj->get_message(), event_obj, data) : "";
 	if (!event_obj->get_coalesce()) {
 		report_event(event_obj, text);
 		return;

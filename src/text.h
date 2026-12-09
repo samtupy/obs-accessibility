@@ -18,7 +18,5 @@
 
 #pragma once
 #include <string>
-#include <obs-frontend-api.h>
 
 std::string _t(const std::string& string_id, const std::string& default_value = "{id}");
-std::string replace_obs_variables(std::string text, const calldata_t* calldata);

@@ -21,17 +21,24 @@
 #include <vector>
 #include <obs-frontend-api.h>
 #include <obs-source.h>
+#include <callback/calldata.h>
+
+struct event_param {
+	std::string name;
+	call_param_type type;
+};
 
 // Describes a frontend event or signal we can listen for.
 class event_type {
 	std::string id;
 	bool has_event;
 	obs_frontend_event event;
-	std::string primary_data;
+	std::string primary_data; // The first pointer parameter of a signal, such as "source".
+	std::vector<event_param> params; // A signal's parameters, so that message templates can be given its calldata without a branch per signal.
 	bool coalesce_default;
 public:
 	event_type(obs_frontend_event event, const std::string& id);
-	event_type(const std::string& id, const std::string& primary_data, bool coalesce = false);
+	event_type(const std::string& declaration, bool coalesce = false); // A libobs signal declaration such as "void source_show(ptr source)", copied from the signal's registration in libobs because libobs offers no way to look one up.
 	std::string get_id() const;
 	std::string get_name() const; // translated id.name
 	std::string get_description() const; // translated id.description
@@ -45,6 +52,7 @@ public:
 	bool is_signal() const;
 	obs_frontend_event get_frontend_event() const; // Throws exception if not a frontend event.
 	std::string get_primary_data() const; // Throws exception if no primary signal data.
+	const std::vector<event_param>& get_params() const;
 };
 event_type* get_event_type(obs_frontend_event event);
 std::string get_event_type_id(obs_frontend_event event);

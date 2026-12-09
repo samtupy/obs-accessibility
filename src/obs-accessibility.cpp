@@ -40,6 +40,7 @@ bool obs_module_load(void) {
 		obs_log(LOG_INFO, "event_source initialization fail (version %s)", PLUGIN_VERSION);
 		return false;
 	}
+	migrate_config();
 	init_events();
 	init_interface();
 	obs_log(LOG_INFO, "plugin loaded successfully (version %s)", PLUGIN_VERSION);

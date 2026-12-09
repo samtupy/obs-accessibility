@@ -4,6 +4,7 @@
   "dependencies": [
     "ethindp-prism",
     "miniaudio",
-    "fmt"
+    "fmt",
+    "inja"
   ]
 }
