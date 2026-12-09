@@ -118,18 +118,18 @@ obs_properties_t* event_source_getprops(void* data) {
 	vector<string> events;
 	get_event_types(events);
 	for (auto i : events) obs_property_list_add_string(event_list, get_event_type(i)->describe().c_str(), i.c_str());
-	obs_properties_add_button(props, "event_edit_btn", obs_module_text("props.event.edit"), on_event_edit);
+	obs_properties_add_button2(props, "event_edit_btn", obs_module_text("props.event.edit"), on_event_edit, d);
 	obs_properties_t* event_edit = obs_properties_create();
 	obs_property_t* event_edit_group = obs_properties_add_group(props, "event_edit", "", OBS_GROUP_NORMAL, event_edit);
 	obs_properties_add_text(event_edit, "event_id", obs_module_text("props.event.id"), OBS_TEXT_INFO);
 	obs_properties_add_bool(event_edit, "event_muted", obs_module_text("props.event.mute"));
 	if (d->global_events) {
 		obs_properties_add_text(event_edit, "event_message", obs_module_text("props.event.message"), OBS_TEXT_DEFAULT);
-		obs_properties_add_button(event_edit, "event_edit_message_default", obs_module_text("props.event.message_default"), on_event_edit_message_default);
+		obs_properties_add_button2(event_edit, "event_edit_message_default", obs_module_text("props.event.message_default"), on_event_edit_message_default, d);
 		obs_properties_add_bool(event_edit, "event_coalesce", obs_module_text("props.event.coalesce"));
 	}
-	obs_properties_add_button(event_edit, "event_edit_save", obs_module_text("props.event.save"), on_event_edit_save);
-	obs_properties_add_button(event_edit, "event_edit_cancel", obs_module_text("props.event.cancel"), on_event_edit_cancel);
+	obs_properties_add_button2(event_edit, "event_edit_save", obs_module_text("props.event.save"), on_event_edit_save, d);
+	obs_properties_add_button2(event_edit, "event_edit_cancel", obs_module_text("props.event.cancel"), on_event_edit_cancel, d);
 	obs_property_set_visible(event_edit_group, false);
 	return props;
 }
