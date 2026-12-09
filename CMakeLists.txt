@@ -23,6 +23,7 @@ include(compilerconfig)
 include(defaults)
 include(helpers)
 unset(CMAKE_PREFIX_PATH) # force reload from cache
+list(APPEND CMAKE_PREFIX_PATH "${VCPKG_INSTALLED_DIR}/${VCPKG_TARGET_TRIPLET}") # The unset above also drops the vcpkg prefix the toolchain added, which pkg-config needs to find glibmm for prism on Linux.
 
 add_library(${CMAKE_PROJECT_NAME} MODULE)
 
