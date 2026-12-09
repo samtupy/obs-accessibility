@@ -182,6 +182,9 @@ jobs:
         os: [ubuntu-24.04]
     runs-on: ${{ matrix.os }}
     needs: check-event
+    env:
+      GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      X_VCPKG_ASSET_SOURCES: x-script,bash ${{ github.workspace }}/.github/scripts/vcpkg-github-download {url} {dst}
     defaults:
       run:
         shell: bash

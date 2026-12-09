@@ -5,11 +5,6 @@
     "ethindp-prism",
     "miniaudio",
     "fmt",
-    "inja",
-    {
-      "name": "pcre2",
-      "default-features": false,
-      "platform": "linux"
-    }
+    "inja"
   ]
 }

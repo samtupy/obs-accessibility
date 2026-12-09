@@ -1,0 +1,6 @@
+#!/usr/bin/env bash
+# vcpkg asset source script, see X_VCPKG_ASSET_SOURCES in build-project.yaml. Some ports, such as pcre2, query the GitHub API, which rate limits anonymous requests from shared CI runners. This downloads those with the workflow's token and fails for every other URL, so that vcpkg falls back to downloading it itself without sending the token anywhere else.
+url="$1"
+dst="$2"
+[[ "${url}" == https://api.github.com/* && -n "${GITHUB_TOKEN}" ]] || exit 1
+curl -fsSL --retry 3 -H "Authorization: Bearer ${GITHUB_TOKEN}" -o "${dst}" "${url}"
