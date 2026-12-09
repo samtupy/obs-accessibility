@@ -40,6 +40,10 @@ if (( ! (${skips[(Ie)all]} + ${skips[(Ie)deps]}) )) {
 
   sudo apt-get install ${apt_args} \
     build-essential \
+    autoconf \
+    autoconf-archive \
+    automake \
+    libtool \
     libgles2-mesa-dev \
     libsimde-dev \
     obs-studio
