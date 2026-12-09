@@ -16,11 +16,18 @@
  with this program. If not, see <https://www.gnu.org/licenses/>
 */
 
+#include <atomic>
+#include <chrono>
+#include <condition_variable>
+#include <deque>
 #include <exception>
+#include <mutex>
 #include <string>
+#include <thread>
 #include <unordered_map>
 #include <fmt/format.h>
 #include <obs.h>
+#include <obs.hpp>
 #include <obs-frontend-api.h>
 #include <obs-source.h>
 #include "audio.h"
@@ -34,11 +41,11 @@ using namespace fmt;
 
 unordered_map<obs_frontend_event, event_type*> g_frontend_event_types;
 unordered_map<string, event_type*> g_event_types;
-event_type::event_type(obs_frontend_event event, const std::string& id) : id(id), has_event(true), event(event) {
+event_type::event_type(obs_frontend_event event, const std::string& id) : id(id), has_event(true), event(event), coalesce_default(false) {
 	g_event_types[id] = this;
 	g_frontend_event_types[event] = this;
 }
-event_type::event_type(const std::string& id, const std::string& primary_data) : id(id), has_event(false), primary_data(primary_data) {
+event_type::event_type(const std::string& id, const std::string& primary_data, bool coalesce) : id(id), has_event(false), primary_data(primary_data), coalesce_default(coalesce) {
 	g_event_types[id] = this;
 }
 string event_type::get_id() const { return id; }
@@ -52,6 +59,8 @@ string event_type::describe() const {
 }
 bool event_type::get_muted(obs_source_t* event_source) const { return get_event_bool(id, "muted", false, event_source); }
 string event_type::get_message(obs_source_t* event_source) const { return get_event_string(id, "message", get_default_message(), event_source); }
+bool event_type::get_coalesce() const { return can_coalesce() && get_event_bool(id, "coalesce", coalesce_default); }
+bool event_type::can_coalesce() const { return !has_event && primary_data == "source"; }
 bool event_type::is_frontend_event() const { return has_event; }
 bool event_type::is_signal() const { return !has_event; }
 obs_frontend_event event_type::get_frontend_event() const {
@@ -126,10 +135,10 @@ void register_event_types() {
 	new event_type("source_update", "source");
 	new event_type("source_save", "source");
 	new event_type("source_load", "source");
-	new event_type("source_activate", "source");
-	new event_type("source_deactivate", "source");
-	new event_type("source_show", "source");
-	new event_type("source_hide", "source");
+	new event_type("source_activate", "source", true);
+	new event_type("source_deactivate", "source", true);
+	new event_type("source_show", "source", true);
+	new event_type("source_hide", "source", true);
 	new event_type("source_rename", "source");
 	new event_type("source_volume", "source");
 	new event_type("source_audio_activate", "source");
@@ -157,7 +166,7 @@ void unregister_event_types() {
 	g_frontend_event_types.clear();
 }
 
-bool g_receive_events = false; // Set to true when program finishes loading, false when we start to exit.
+atomic<bool> g_receive_events = false; // Set to true when program finishes loading, false when we start to exit.
 void on_event(obs_frontend_event event, void*) {
 	switch (event) {
 		case OBS_FRONTEND_EVENT_FINISHED_LOADING:
@@ -181,25 +190,80 @@ void on_event(obs_frontend_event event, void*) {
 	if (text.empty()) return;
 	speak(text, get_property_bool("speech_interrupt"));
 }
+// Showing, hiding, activating or deactivating a group or scene makes libobs raise the same signal for every source inside it before the group or scene itself, so hiding a group of 5 sources would otherwise produce 6 sounds and announcements. Libobs gives us no way to tell at the time of a child's signal whether it is part of such a cascade, so events that can cascade wait in a queue until no further event has arrived for a short while, and are then dropped if a later queued event of the same type belongs to a scene or group containing their source.
+const auto COALESCE_DELAY = chrono::milliseconds(25);
+struct queued_event {
+	event_type* type;
+	OBSSource source;
+	string text; // Rendered when the signal arrives, so that variables reflect that moment.
+};
+mutex g_queue_mutex;
+condition_variable g_queue_cv;
+deque<queued_event> g_queue;
+chrono::steady_clock::time_point g_queue_deadline;
+bool g_queue_stop = false;
+thread g_queue_thread;
+void report_event(event_type* event, const string& text) {
+	play(event->get_id());
+	if (!text.empty()) speak(text, get_property_bool("speech_interrupt"));
+}
+bool source_contains(obs_source_t* parent, obs_source_t* child) {
+	obs_scene_t* scene = obs_group_or_scene_from_source(parent);
+	return scene && child != parent && obs_scene_find_source_recursive(scene, obs_source_get_name(child));
+}
+void event_queue_thread() {
+	unique_lock<mutex> lock(g_queue_mutex);
+	while (!g_queue_stop) {
+		if (g_queue.empty()) g_queue_cv.wait(lock);
+		else if (chrono::steady_clock::now() < g_queue_deadline) g_queue_cv.wait_until(lock, g_queue_deadline);
+		else {
+			deque<queued_event> batch;
+			batch.swap(g_queue);
+			lock.unlock();
+			for (size_t i = 0; i < batch.size(); i++) {
+				bool superseded = false;
+				for (size_t j = i + 1; j < batch.size() && !superseded; j++) superseded = batch[j].type == batch[i].type && batch[i].source && batch[j].source && source_contains(batch[j].source, batch[i].source);
+				if (!superseded && g_receive_events) report_event(batch[i].type, batch[i].text);
+			}
+			lock.lock();
+		}
+	}
+}
 void on_signal(void*, const char* signal_name, calldata_t* data) {
 	if (!g_receive_events) return;
 	event_type* event_obj = get_event_type(signal_name);
 	if (!event_obj) return;
-	play(signal_name);
-	if (!get_property_bool("speech")) return;
-	string text = replace_obs_variables(event_obj->get_message(), data);
-	if (text.empty()) return;
-	speak(text, get_property_bool("speech_interrupt"));
+	string text = get_property_bool("speech")? replace_obs_variables(event_obj->get_message(), data) : "";
+	if (!event_obj->get_coalesce()) {
+		report_event(event_obj, text);
+		return;
+	}
+	OBSSource source = data? static_cast<obs_source_t*>(calldata_ptr(data, "source")) : nullptr;
+	{
+		lock_guard<mutex> lock(g_queue_mutex);
+		g_queue.push_back({event_obj, source, text});
+		g_queue_deadline = chrono::steady_clock::now() + COALESCE_DELAY;
+	}
+	g_queue_cv.notify_one();
 }
 void init_events() {
 	register_event_types();
 	signal_handler_t* core_handler = obs_get_signal_handler();
 	signal_handler_connect_global(core_handler, on_signal, nullptr);
 	obs_frontend_add_event_callback(on_event, nullptr);
+	g_queue_stop = false;
+	g_queue_thread = thread(event_queue_thread);
 }
 void shutdown_events() {
 	signal_handler_t* core_handler = obs_get_signal_handler();
 	signal_handler_disconnect_global(core_handler, on_signal, nullptr);
 	obs_frontend_remove_event_callback(on_event, nullptr);
+	{
+		lock_guard<mutex> lock(g_queue_mutex);
+		g_queue_stop = true;
+		g_queue.clear();
+	}
+	g_queue_cv.notify_one();
+	if (g_queue_thread.joinable()) g_queue_thread.join();
 	unregister_event_types();
 }

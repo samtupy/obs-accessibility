@@ -47,7 +47,10 @@ bool on_event_edit(obs_properties_t* settings, obs_property_t* property, void* d
 	obs_data_set_string(change, "event_id", event_id.c_str());
 	obs_data_set_bool(change, "event_muted", event->get_muted(src->source));
 	obs_data_set_string(change, "event_message", event->get_message(src->source).c_str());
+	obs_data_set_bool(change, "event_coalesce", event->get_coalesce());
 	obs_source_update(src->source, change);
+	obs_property_t* coalesce = obs_properties_get(settings, "event_coalesce");
+	if (coalesce) obs_property_set_visible(coalesce, event->can_coalesce());
 	return true;
 }
 bool on_event_edit_message_default(obs_properties_t* settings, obs_property_t* property, void* data) {
@@ -66,6 +69,7 @@ bool on_event_edit_save(obs_properties_t* settings, obs_property_t* property, vo
 	OBSDataAutoRelease event = get_event_config(src->ui_event->get_id(), src->source, true);
 	obs_data_set_bool(event, "muted", obs_data_get_bool(src_settings, "event_muted"));
 	obs_data_set_string(event, "message", obs_data_get_string(src_settings, "event_message"));
+	if (src->global_events && src->ui_event->can_coalesce()) obs_data_set_bool(event, "coalesce", obs_data_get_bool(src_settings, "event_coalesce"));
 	obs_property_set_visible(obs_properties_get(settings, "event_edit"), false);
 	obs_property_set_visible(obs_properties_get(settings, "event_edit_btn"), true);
 	src->ui_event = nullptr;
@@ -94,6 +98,7 @@ void event_source_save(void* data, obs_data_t* settings) {
 	obs_data_erase(settings, "event_list");
 	obs_data_erase(settings, "event_muted");
 	obs_data_erase(settings, "event_message");
+	obs_data_erase(settings, "event_coalesce");
 	obs_data_erase(settings, "event_edit");
 	obs_data_erase(settings, "event_id");
 }
@@ -120,6 +125,7 @@ obs_properties_t* event_source_getprops(void* data) {
 	if (d->global_events) {
 		obs_properties_add_text(event_edit, "event_message", obs_module_text("props.event.message"), OBS_TEXT_DEFAULT);
 		obs_properties_add_button(event_edit, "event_edit_message_default", obs_module_text("props.event.message_default"), on_event_edit_message_default);
+		obs_properties_add_bool(event_edit, "event_coalesce", obs_module_text("props.event.coalesce"));
 	}
 	obs_properties_add_button(event_edit, "event_edit_save", obs_module_text("props.event.save"), on_event_edit_save);
 	obs_properties_add_button(event_edit, "event_edit_cancel", obs_module_text("props.event.cancel"), on_event_edit_cancel);
@@ -179,11 +185,11 @@ OBSDataAutoRelease get_event_config(const string& event_id, obs_source_t* source
 }
 bool get_event_bool(const string& event_id, const string& key, bool default_value, obs_source_t* source) {
 	OBSDataAutoRelease event = get_event_config(event_id, source);
-	return event? obs_data_get_bool(event, key.c_str()) : default_value;
+	return event && obs_data_has_user_value(event, key.c_str())? obs_data_get_bool(event, key.c_str()) : default_value;
 }
 string get_event_string(const string& event_id, const string& key, const string& default_value, obs_source_t* source) {
 	OBSDataAutoRelease event = get_event_config(event_id, source);
-	const char* str = event? obs_data_get_string(event, key.c_str()) : nullptr;
+	const char* str = event && obs_data_has_user_value(event, key.c_str())? obs_data_get_string(event, key.c_str()) : nullptr;
 	return str? str : default_value;
 }
 bool save_config() {

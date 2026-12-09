@@ -28,9 +28,10 @@ class event_type {
 	bool has_event;
 	obs_frontend_event event;
 	std::string primary_data;
+	bool coalesce_default;
 public:
 	event_type(obs_frontend_event event, const std::string& id);
-	event_type(const std::string& id, const std::string& primary_data);
+	event_type(const std::string& id, const std::string& primary_data, bool coalesce = false);
 	std::string get_id() const;
 	std::string get_name() const; // translated id.name
 	std::string get_description() const; // translated id.description
@@ -38,6 +39,8 @@ public:
 	std::string describe() const; // translated id.name; id.description
 	bool get_muted(obs_source_t* event_source = nullptr) const; // Returns true if user has muted earcons for this event.
 	std::string get_message(obs_source_t* event_source = nullptr) const; // Gets either the configured or default spoken message for this event.
+	bool get_coalesce() const; // Returns true if this event waits briefly and is dropped when a scene or group containing its source raises the same event right after, see events.cpp.
+	bool can_coalesce() const; // Only signals about a source can be coalesced.
 	bool is_frontend_event() const;
 	bool is_signal() const;
 	obs_frontend_event get_frontend_event() const; // Throws exception if not a frontend event.

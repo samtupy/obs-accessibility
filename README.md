@@ -48,6 +48,8 @@ While by default the audio produced by this plugin is heard through the configur
 
 Similar to the audio, most events do not have a speech message by default. Default event messages are stored in the data/locale folder of the plugin. However, you can set the messages in the accessibility settings interface as well.
 
+Showing, hiding, activating or deactivating a group or scene makes OBS report the same event for every source inside it before the group or scene itself. To avoid a burst of sounds and announcements, these events wait about 25 milliseconds before being reported, and an event is skipped when a group or scene containing its source reports the same event right after it. So hiding a group is announced once, while hiding a single source inside it is still announced. This can be turned on or off per event when editing it in the accessibility settings.
+
 ### Dynamic event message content
 Many times you may want some piece of information to be spoken during an event notification. For example if you wish to hear a message when a source is muted, you might want to know the name of the source that is muted. For this reason, event messages are passed through a tiny template engine allowing you to insert dynamic content into them. ```{source.name} muted``` for example.
 
