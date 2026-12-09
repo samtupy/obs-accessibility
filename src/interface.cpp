@@ -27,6 +27,7 @@
 #include <QAccessible>
 #include <QApplication>
 #include <QCheckBox>
+#include <QComboBox>
 #include <QDebug>
 #include <QDialog>
 #include <QDoubleSpinBox>
@@ -45,6 +46,7 @@
 #include <QPushButton>
 #include <QScrollArea>
 #include <QSpinBox>
+#include <QTextDocument>
 #include <QTreeWidget>
 #include <QTreeWidgetItemIterator>
 #include <QVBoxLayout>
@@ -162,8 +164,138 @@ void fix_properties_view(QWidget* container) {
 		if (target) target->setFocus(Qt::OtherFocusReason);
 	}, Qt::QueuedConnection);
 }
+// Field labels. OBS sets most labels as buddies of their fields, but Qt's accessibility only looks for a buddy label among the field's siblings, and OBS often wraps fields in a frame together with a button, hiding the label. Qt also passes rich text labels through as raw HTML, and some labels in form layouts have no buddy at all. So every field is named from its label when the label is first shown and again whenever the field gains focus, since OBS changes some labels at runtime, such as the stream key label per streaming service.
+const char* const LABEL_NAME_PROPERTY = "obs_accessibility_label_name"; // The name and description we gave a field from its label, so that we keep them current but never replace ones OBS set.
+const char* const LABEL_DESCRIPTION_PROPERTY = "obs_accessibility_label_description";
+const char* const CAPTIONED_PROPERTY = "obs_accessibility_captioned"; // Set on controls named after the caption of their group, see caption_group.
+bool is_labelable(QWidget* widget) { return (widget->focusPolicy() & Qt::TabFocus) && !qobject_cast<QAbstractButton*>(widget) && !qobject_cast<QLabel*>(widget); }
+void collect_focusable(QWidget* widget, QWidget* root, vector<QWidget*>& out) {
+	// In layout order, descending into frames and nested layouts, since the field of a form row may hold the actual input along with buttons. Widgets hidden relative to root are skipped, such as the pages a stacked widget isn't showing or fields OBS hides for the current streaming service.
+	if (widget->isWindow() || !widget->isVisibleTo(root)) return;
+	if (widget->focusPolicy() & Qt::TabFocus) {
+		out.push_back(widget);
+		return;
+	}
+	for (QObject* child : widget->children()) if (child->isWidgetType()) collect_focusable(static_cast<QWidget*>(child), root, out);
+}
+void collect_focusable(QLayoutItem* item, QWidget* root, vector<QWidget*>& out) {
+	if (QWidget* widget = item->widget()) collect_focusable(widget, root, out);
+	else if (QLayout* layout = item->layout()) for (int i = 0; i < layout->count(); i++) collect_focusable(layout->itemAt(i), root, out);
+}
+QList<QFormLayout*> get_form_layouts(QWidget* widget) {
+	QLayout* top = widget->layout();
+	if (!top) return {};
+	QList<QFormLayout*> forms = top->findChildren<QFormLayout*>();
+	if (QFormLayout* form = qobject_cast<QFormLayout*>(top)) forms.prepend(form);
+	return forms;
+}
+QString strip_mnemonic(QString text) { return text.replace("&&", QChar(1)).remove('&').replace(QChar(1), "&"); }
+bool label_truncated(QLabel* label) { return label->text().endsWith("...") && label->toolTip().startsWith(label->text().chopped(3)); } // OBS's TruncateLabel moves the full text to the tooltip.
+QString label_text(QLabel* label) {
+	if (label_truncated(label)) return label->toolTip();
+	QString text = label->text();
+	if (label->textFormat() == Qt::RichText || (label->textFormat() == Qt::AutoText && Qt::mightBeRichText(text))) {
+		QTextDocument document;
+		document.setHtml(text);
+		text = document.toPlainText();
+	}
+	text.remove(QChar::ObjectReplacementCharacter); // Images, such as the help icon OBS puts after labels that have a tooltip.
+	return strip_mnemonic(text).simplified();
+}
+QLabel* find_buddy_label(QWidget* field) {
+	for (QLabel* label : field->window()->findChildren<QLabel*>()) if (label->buddy() == field) return label;
+	return nullptr;
+}
+void set_label_property(QWidget* field, const char* property, const QString& text, void (QWidget::*set)(const QString&), const QString& current) {
+	if (!current.isEmpty() && current != field->property(property).toString()) return;
+	if (text != current) (field->*set)(text);
+	field->setProperty(property, text);
+}
+void name_field_from_label(QWidget* field, QLabel* label) {
+	set_label_property(field, LABEL_NAME_PROPERTY, label_text(label), &QWidget::setAccessibleName, field->accessibleName());
+	if (field->toolTip().isEmpty() && !label_truncated(label)) set_label_property(field, LABEL_DESCRIPTION_PROPERTY, label->toolTip(), &QWidget::setAccessibleDescription, field->accessibleDescription());
+}
+void caption_group(QLabel* caption, const vector<QWidget*>& controls) {
+	// A form label whose field holds several inputs, such as a source name before its push to mute and push to talk settings in the audio settings, describes the whole group rather than one field, so each control is named after the caption followed by its own label.
+	QString prefix = label_text(caption);
+	for (QWidget* control : controls) {
+		QString own;
+		if (QAbstractButton* button = qobject_cast<QAbstractButton*>(control)) own = strip_mnemonic(button->text());
+		else if (QLabel* label = find_buddy_label(control)) own = label_text(label);
+		if (own.isEmpty()) continue;
+		control->setProperty(CAPTIONED_PROPERTY, true);
+		set_label_property(control, LABEL_NAME_PROPERTY, prefix + ", " + own, &QWidget::setAccessibleName, control->accessibleName());
+	}
+}
+void attach_label(QLabel* label) {
+	if (label->inherits("OBSHotkeyLabel")) return; // OBS truncates these, and fix_polished_widget names hotkey fields after the full name instead.
+	if (!label->buddy() && label->parentWidget()) {
+		for (QFormLayout* form : get_form_layouts(label->parentWidget())) {
+			int row;
+			QFormLayout::ItemRole role;
+			form->getWidgetPosition(label, &row, &role);
+			if (row < 0) continue;
+			QLayoutItem* field = role == QFormLayout::LabelRole? form->itemAt(row, QFormLayout::FieldRole) : nullptr;
+			if (!field) break;
+			vector<QWidget*> controls;
+			collect_focusable(field, label->parentWidget(), controls);
+			vector<QWidget*> inputs;
+			for (QWidget* control : controls) if (is_labelable(control)) inputs.push_back(control);
+			if (inputs.size() > 1) caption_group(label, controls);
+			else if (inputs.size() == 1 && !find_buddy_label(inputs[0])) label->setBuddy(inputs[0]);
+			break;
+		}
+	}
+	if (label->buddy() && !label->buddy()->property(CAPTIONED_PROPERTY).toBool()) name_field_from_label(label->buddy(), label);
+}
+QLabel* find_form_label(QWidget* field) {
+	// For fields no label names as its buddy, such as the pages of the stacked widget holding the streaming server, whose form row label can only have one of them as its buddy. Walks up to the form row the field is in and accepts its label if the field is the only input showing in that row.
+	for (QWidget* row_widget = field; !row_widget->isWindow() && row_widget->parentWidget(); row_widget = row_widget->parentWidget()) {
+		QWidget* parent = row_widget->parentWidget();
+		for (QFormLayout* form : get_form_layouts(parent)) {
+			int row;
+			QFormLayout::ItemRole role;
+			form->getWidgetPosition(row_widget, &row, &role);
+			if (row < 0) continue;
+			QLayoutItem* item = role == QFormLayout::FieldRole? form->itemAt(row, QFormLayout::LabelRole) : nullptr;
+			QLabel* label = item? qobject_cast<QLabel*>(item->widget()) : nullptr;
+			if (!label || label->inherits("OBSHotkeyLabel") || (label->buddy() && label->buddy() != row_widget && !row_widget->isAncestorOf(label->buddy()))) return nullptr;
+			vector<QWidget*> controls;
+			collect_focusable(row_widget, parent, controls);
+			int inputs = 0;
+			for (QWidget* control : controls) inputs += is_labelable(control);
+			return inputs == 1 && find(controls.begin(), controls.end(), field) != controls.end()? label : nullptr;
+		}
+	}
+	return nullptr;
+}
+void label_focused_field(QWidget* field) {
+	if (!is_labelable(field) || field->property(CAPTIONED_PROPERTY).toBool() || (!field->accessibleName().isEmpty() && field->accessibleName() != field->property(LABEL_NAME_PROPERTY).toString())) return;
+	QLabel* label = find_buddy_label(field);
+	if (!label) label = find_form_label(field);
+	if (label) name_field_from_label(field, label);
+}
+// When a line edit loses focus it deselects its text, and Qt reports that to screen readers while focus is still on the edit, so they announce "unselected" or the deselected text before the newly focused control. Deselect first with the internal line control's signals blocked, which only silences the accessibility event, and then repaint and emit selectionChanged as Qt would have. Spin boxes and editable combo boxes pass their focus loss straight to their inner line edit, so they are handled here too.
+void deselect_silently(QObject* watched, QFocusEvent* event) {
+	if (event->reason() == Qt::ActiveWindowFocusReason || event->reason() == Qt::PopupFocusReason) return;
+	QLineEdit* edit = qobject_cast<QLineEdit*>(watched);
+	if (!edit && (qobject_cast<QAbstractSpinBox*>(watched) || qobject_cast<QComboBox*>(watched))) edit = watched->findChild<QLineEdit*>(Qt::FindDirectChildrenOnly);
+	if (!edit || !edit->hasSelectedText()) return;
+	QObject* control = nullptr;
+	for (QObject* child : edit->children()) if (child->inherits("QWidgetLineControl")) control = child;
+	if (!control) return;
+	bool blocked = control->blockSignals(true);
+	edit->deselect();
+	control->blockSignals(blocked);
+	edit->update();
+	emit edit->selectionChanged();
+}
 void fix_polished_widget(QWidget* widget) {
 	// Polish is sent once to every widget right before it is first shown, which makes it a cheap and reliable point to label widgets that OBS creates without accessible names.
+	if (QLabel* label = qobject_cast<QLabel*>(widget)) {
+		attach_label(label);
+		return;
+	}
 	const QString& name = widget->objectName();
 	if (name == "asyncFilters" || name == "effectFilters") {
 		QLabel* label = widget->window()->findChild<QLabel*>(name == "asyncFilters"? "asyncLabel" : "label_2");
@@ -171,11 +303,11 @@ void fix_polished_widget(QWidget* widget) {
 		return;
 	}
 	if (name == "hotkeyFilterSearch" || name == "hotkeyFilterInput") {
-		// The hotkey filter labels are not set as buddies of their fields, so screen readers find no name for them.
+		// The hotkey filter labels are not set as buddies of their fields, and they sit in a box layout rather than a form, so attach_label can't pair them.
 		QLabel* label = widget->window()->findChild<QLabel*>(name == "hotkeyFilterSearch"? "hotkeySearchLabel" : "hotkeyFilterLabel");
 		if (!label) return;
 		label->setBuddy(widget);
-		if (widget->accessibleName().isEmpty()) widget->setAccessibleName(label->text());
+		name_field_from_label(widget, label);
 		return;
 	}
 	QWidget* parent = widget->parentWidget();
@@ -568,9 +700,13 @@ bool qt_event_filter::eventFilter(QObject* watched, QEvent* event) {
 		case QEvent::FocusOut:
 			if (!watched->isWidgetType()) break;
 			if (watched->inherits("OBSHotkeyEdit")) return handle_hotkey_edit_key(static_cast<QWidget*>(watched), event);
+			if (type == QEvent::FocusOut) deselect_silently(watched, static_cast<QFocusEvent*>(event));
 			if (type == QEvent::KeyPress && (qobject_cast<QMenu*>(watched) || qobject_cast<QMenuBar*>(watched))) {
 				return handle_menu_key(static_cast<QWidget*>(watched), static_cast<QKeyEvent*>(event));
 			}
+			break;
+		case QEvent::FocusIn:
+			if (watched->isWidgetType()) label_focused_field(static_cast<QWidget*>(watched));
 			break;
 		case QEvent::Show:
 			if (QMenu* menu = qobject_cast<QMenu*>(watched)) focus_shown_menu(menu);
