@@ -19,7 +19,11 @@
 #include <obs.hpp>
 #include <obs-frontend-api.h>
 #include <obs-module.h>
+#include <algorithm>
+#include <cstring>
+#include <vector>
 #include <fmt/format.h>
+#include <QAbstractItemView>
 #include <QApplication>
 #include <QCheckBox>
 #include <QDebug>
@@ -27,13 +31,17 @@
 #include <QDoubleSpinBox>
 #include <QFormLayout>
 #include <QGroupBox>
+#include <QItemSelectionModel>
+#include <QKeyEvent>
 #include <QLabel>
 #include <QLineEdit>
 #include <QListWidget>
 #include <QMainWindow>
+#include <QMouseEvent>
 #include <QMenuBar>
 #include <QObject>
 #include <QPushButton>
+#include <QScrollArea>
 #include <QSpinBox>
 #include <QVBoxLayout>
 #include <QWidget>
@@ -47,12 +55,6 @@ using namespace std;
 using namespace fmt;
 
 // This file contains all code pertaining strictly to the UI, whether that be adding/handling menu items, dealing with hotkeys, calling into qt or anything similar.
-
-// Hack which somewhat corrects properties dialog focus after a widget redraw.
-QPushButton* g_last_default_button = nullptr;
-void correct_properties_focus() {
-	if (g_last_default_button) g_last_default_button->setFocus();
-}
 
 // Experimintal QT event handler and related helper functions which try to make various interfaces more accessible, these are hacks that should really be implemented properly into obs.
 qt_event_filter* g_qt_filter = nullptr;
@@ -100,8 +102,7 @@ void fix_property_control(QWidget* control, QLayout* layout, QWidget* label_widg
 	}
 }
 void fix_property_controls(QFormLayout* layout) {
-	// Labels all dynamic properties of a dialog created from an obs_properties_t object and insures keyboard focus at least exists. Result is undefined if a QFormLayout that is not created by OBSBasicProperties is used.
-	if (!QApplication::focusWidget()) correct_properties_focus();
+	// Labels all dynamic properties of a dialog created from an obs_properties_t object. Result is undefined if a QFormLayout that is not created by OBSPropertiesView is used.
 	for (int i = 0; i < layout->count(); i++) {
 		QWidget* w = layout->itemAt(i)->widget();
 		QLayout* l = layout->itemAt(i)->layout();
@@ -109,55 +110,304 @@ void fix_property_controls(QFormLayout* layout) {
 		fix_property_control(w, l, lbl_widget);
 	}
 }
-void fix_filters_dialog(QDialog* dlg) {	
-	// Labels filter list items as well as their visibility checkboxes.
-	QListWidget* filters = nullptr;
-	QListWidget* async_filters = dlg->findChild<QListWidget*>("asyncFilters");
-	if (async_filters) {
-		QLabel* lbl = dlg->findChild<QLabel*>("asyncLabel");
-		if (lbl) async_filters->setAccessibleName(lbl->text());
-		if (async_filters->count() > 0) filters = async_filters;
+QList<QWidget*> property_focus_candidates(QWidget* container, const char* class_name) {
+	QList<QWidget*> out;
+	for (QWidget* w : container->findChildren<QWidget*>()) {
+		if ((w->focusPolicy() & Qt::TabFocus) && strcmp(w->metaObject()->className(), class_name) == 0) out.push_back(w);
 	}
-	QListWidget* effect_filters = dlg->findChild<QListWidget*>("effectFilters");
-	if (effect_filters) {
-		QLabel* lbl = dlg->findChild<QLabel*>("label_2");
-		if (lbl) effect_filters->setAccessibleName(lbl->text());
-		if (effect_filters->count() > 0) filters = effect_filters;
+	return out;
+}
+QString property_focus_identity(QWidget* w) {
+	QAbstractButton* button = qobject_cast<QAbstractButton*>(w);
+	return button && !button->text().isEmpty()? button->text() : w->accessibleName();
+}
+void fix_properties_view(QWidget* container) {
+	// OBSPropertiesView builds a new PropertiesContainer and places it in its scroll area every time a button press or modification requires the properties to be refreshed. The previous container is only scheduled for deletion at that point, so if it held the keyboard focus (for example the button that was just pressed), focus disappears as soon as it is deleted and the user must leave and reenter the window to get it back. OBS restores focus itself only after a modified value, never after a button press.
+	QFormLayout* layout = qobject_cast<QFormLayout*>(container->layout());
+	if (layout) fix_property_controls(layout);
+	QScrollArea* view = nullptr;
+	for (QWidget* w = container->parentWidget(); w && !view; w = w->parentWidget()) view = qobject_cast<QScrollArea*>(w);
+	QWidget* focus = QApplication::focusWidget();
+	if (!view || !focus || !view->isAncestorOf(focus) || container->isAncestorOf(focus)) return;
+	QWidget* old_container = focus;
+	while (old_container && old_container->objectName() != "PropertiesContainer") old_container = old_container->parentWidget();
+	if (!old_container) return;
+	QByteArray class_name = focus->metaObject()->className();
+	QString identity = property_focus_identity(focus);
+	qsizetype index = property_focus_candidates(old_container, class_name.constData()).indexOf(focus);
+	QPointer<QScrollArea> view_ptr = view;
+	QMetaObject::invokeMethod(container, [=]() {
+		QWidget* now = QApplication::focusWidget();
+		if (!view_ptr || (now && !(view_ptr->isAncestorOf(now) && !container->isAncestorOf(now)))) return; // Either OBS restored focus itself or the user has already moved elsewhere.
+		QList<QWidget*> candidates = property_focus_candidates(container, class_name.constData());
+		QWidget* target = nullptr;
+		for (QWidget* w : candidates) {
+			if (!identity.isEmpty() && w->isEnabled() && w->isVisibleTo(container) && property_focus_identity(w) == identity) {
+				target = w;
+				break;
+			}
+		}
+		if (!target && index >= 0 && index < candidates.size() && candidates[index]->isEnabled() && candidates[index]->isVisibleTo(container)) target = candidates[index];
+		if (!target) {
+			for (QPushButton* button : view_ptr->window()->findChildren<QPushButton*>()) {
+				if (button->isDefault() && button->isVisible()) {
+					target = button;
+					break;
+				}
+			}
+		}
+		if (target) target->setFocus(Qt::OtherFocusReason);
+	}, Qt::QueuedConnection);
+}
+void fix_polished_widget(QWidget* widget) {
+	// Polish is sent once to every widget right before it is first shown, which makes it a cheap and reliable point to label widgets that OBS creates without accessible names.
+	const QString& name = widget->objectName();
+	if (name == "asyncFilters" || name == "effectFilters") {
+		QLabel* label = widget->window()->findChild<QLabel*>(name == "asyncFilters"? "asyncLabel" : "label_2");
+		if (label) widget->setAccessibleName(label->text());
+		return;
 	}
-	if (!filters) return;
-	for (int i = 0; i < filters->count(); i++) {
-		QListWidgetItem* filter_item = filters->item(i);
-		if (!filters->itemWidget(filter_item)) continue;
-		QHBoxLayout* filter_item_layout = qobject_cast<QHBoxLayout*>(filters->itemWidget(filter_item)->layout());
-		if (!filter_item_layout || filter_item_layout->count() < 2) continue;
-		QCheckBox* filter_toggle = qobject_cast<QCheckBox*>(filter_item_layout->itemAt(0)->widget());
-		QLabel* filter_label = qobject_cast<QLabel*>(filter_item_layout->itemAt(1)->widget());
-		if (!filter_toggle || !filter_label) continue;
-		filter_toggle->setAccessibleName(filter_label->text());
-		filter_item->setData(Qt::AccessibleTextRole, filter_label->text());
+	if (name == "hotkeyFilterSearch" || name == "hotkeyFilterInput") {
+		// The hotkey filter labels are not set as buddies of their fields, so screen readers find no name for them.
+		QLabel* label = widget->window()->findChild<QLabel*>(name == "hotkeyFilterSearch"? "hotkeySearchLabel" : "hotkeyFilterLabel");
+		if (!label) return;
+		label->setBuddy(widget);
+		if (widget->accessibleName().isEmpty()) widget->setAccessibleName(label->text());
+		return;
+	}
+	QWidget* parent = widget->parentWidget();
+	if (!parent || !parent->inherits("OBSHotkeyWidget")) return;
+	// Each binding in the hotkey settings is an edit field followed by revert, clear, add and remove buttons that only show icons and have nothing but a tooltip to describe them.
+	if (widget->inherits("OBSHotkeyEdit")) {
+		if (widget->accessibleName().isEmpty()) widget->setAccessibleName(parent->accessibleName());
+	} else if (QAbstractButton* button = qobject_cast<QAbstractButton*>(widget)) {
+		if (button->text().isEmpty() && button->accessibleName().isEmpty()) button->setAccessibleName(button->toolTip());
 	}
 }
-qt_event_filter::qt_event_filter(QObject* parent, bool debug) : QObject(parent), debug(debug) {}
+
+// Item views with controls embedded in their rows, see item_view_controls in interface.h.
+const char* const HIDDEN_CONTROL_PROPERTY = "obs_accessibility_hidden"; // Set on controls we hid, so that we never show a control that something else hid.
+const char* const SYNCED_TOGGLE_PROPERTY = "obs_accessibility_synced"; // Set on filter enable checkboxes whose state we mirror onto their list item.
+vector<item_view_controls*> g_item_view_controls;
+void collect_item_controls(QLayout* layout, vector<QAbstractButton*>& out);
+void collect_item_controls(QWidget* widget, vector<QAbstractButton*>& out) {
+	if (QAbstractButton* button = qobject_cast<QAbstractButton*>(widget)) {
+		if (button->focusPolicy() & Qt::TabFocus) out.push_back(button);
+	} else if (widget->layout()) collect_item_controls(widget->layout(), out);
+}
+void collect_item_controls(QLayout* layout, vector<QAbstractButton*>& out) {
+	// Walks the layout rather than the child list so that controls come out in visual order, OBS inserts the group expand checkbox at the start of a source item after creating its other checkboxes.
+	for (int i = 0; i < layout->count(); i++) {
+		QLayoutItem* item = layout->itemAt(i);
+		if (item->widget()) collect_item_controls(item->widget(), out);
+		else if (item->layout()) collect_item_controls(item->layout(), out);
+	}
+}
+QCheckBox* get_filter_toggle(QListWidget* list, QListWidgetItem* item) {
+	QWidget* item_widget = list->itemWidget(item);
+	if (!item_widget || !item_widget->layout()) return nullptr;
+	vector<QAbstractButton*> controls;
+	collect_item_controls(item_widget->layout(), controls);
+	return controls.size() == 1? qobject_cast<QCheckBox*>(controls[0]) : nullptr;
+}
+bool update_filter_item(QObject* context, QListWidget* list, QListWidgetItem* item, const vector<QAbstractButton*>& controls, bool checkable) {
+	// Labels a filter list item and its enable checkbox, and when checkable is set, turns the item itself into a checkbox mirroring the filter's enabled state. Returns true if the item now stands in for the enable checkbox.
+	QCheckBox* toggle = controls.size() == 1? qobject_cast<QCheckBox*>(controls[0]) : nullptr;
+	if (!item || !toggle) return false;
+	QLabel* label = list->itemWidget(item)->findChild<QLabel*>();
+	if (label) {
+		toggle->setAccessibleName(label->text());
+		item->setData(Qt::AccessibleTextRole, label->text());
+	}
+	if (!checkable) {
+		if (item->flags() & Qt::ItemIsUserCheckable) {
+			item->setFlags(item->flags() & ~Qt::ItemIsUserCheckable);
+			item->setData(Qt::CheckStateRole, QVariant());
+		}
+		return false;
+	}
+	if (!toggle->property(SYNCED_TOGGLE_PROPERTY).toBool()) {
+		toggle->setProperty(SYNCED_TOGGLE_PROPERTY, true);
+		QSizePolicy policy = toggle->sizePolicy();
+		policy.setRetainSizeWhenHidden(true); // The list draws the item's own check indicator where the hidden checkbox sat, this keeps the filter name from sliding over it.
+		toggle->setSizePolicy(policy);
+		QObject::connect(toggle, &QCheckBox::toggled, context, [list, toggle](bool checked) {
+			for (int i = 0; i < list->count(); i++) {
+				QListWidgetItem* it = list->item(i);
+				QWidget* item_widget = list->itemWidget(it);
+				if (!item_widget || !item_widget->isAncestorOf(toggle)) continue;
+				if (it->flags() & Qt::ItemIsUserCheckable) it->setCheckState(checked? Qt::Checked : Qt::Unchecked);
+				return;
+			}
+		});
+	}
+	// The check state must be in place before the item becomes checkable, otherwise the itemChanged handler would see an unchecked item next to a checked filter and disable it.
+	Qt::CheckState state = toggle->isChecked()? Qt::Checked : Qt::Unchecked;
+	if (!item->data(Qt::CheckStateRole).isValid() || item->checkState() != state) item->setCheckState(state);
+	if (!(item->flags() & Qt::ItemIsUserCheckable)) item->setFlags(item->flags() | Qt::ItemIsUserCheckable);
+	return true;
+}
+item_view_controls::item_view_controls(QAbstractItemView* view) : QObject(view), view(view), refresh_pending(false), filter_list(false) {
+	g_item_view_controls.push_back(this);
+	QListWidget* list = qobject_cast<QListWidget*>(view);
+	const QString& name = view->objectName();
+	filter_list = list && (name == "asyncFilters" || name == "effectFilters") && view->window()->objectName() == "OBSBasicFilters";
+	if (!filter_list) return;
+	view->installEventFilter(this);
+	view->viewport()->installEventFilter(this);
+	connect(list, &QListWidget::itemChanged, this, [list](QListWidgetItem* item) {
+		// Pressing space on a checkable filter item toggles its check state, forward that to the original checkbox so that OBS enables or disables the filter exactly as if the checkbox had been clicked.
+		if (!(item->flags() & Qt::ItemIsUserCheckable) || !item->data(Qt::CheckStateRole).isValid()) return;
+		QCheckBox* toggle = get_filter_toggle(list, item);
+		if (toggle && toggle->isChecked() != (item->checkState() == Qt::Checked)) toggle->click();
+	});
+}
+bool item_view_controls::eventFilter(QObject* watched, QEvent* event) {
+	// Index widgets register as persistent editors, and QAbstractItemView never passes key presses or clicks on a row with a persistent editor to its delegate, which is what would normally toggle a checkable item. So space did nothing but a keyboard search. Toggle the item here exactly as the delegate would have, on space or select and on clicks where the hidden enable checkbox sits.
+	QListWidget* list = static_cast<QListWidget*>(view);
+	QListWidgetItem* item = nullptr;
+	if (event->type() == QEvent::KeyPress && watched == view) {
+		QKeyEvent* key = static_cast<QKeyEvent*>(event);
+		if ((key->key() == Qt::Key_Space || key->key() == Qt::Key_Select) && !(key->modifiers() & ~Qt::KeypadModifier)) item = list->currentItem();
+	} else if (event->type() == QEvent::MouseButtonRelease && watched == view->viewport() && static_cast<QMouseEvent*>(event)->button() == Qt::LeftButton) {
+		QPoint pos = static_cast<QMouseEvent*>(event)->position().toPoint();
+		item = list->itemAt(pos);
+		QCheckBox* toggle = item? get_filter_toggle(list, item) : nullptr;
+		if (!toggle || toggle->isVisible() || !QRect(toggle->mapTo(view->viewport(), QPoint(0, 0)), toggle->size()).contains(pos)) item = nullptr;
+	}
+	if (!item || !(item->flags() & Qt::ItemIsUserCheckable)) return false;
+	item->setCheckState(item->checkState() == Qt::Checked? Qt::Unchecked : Qt::Checked);
+	return event->type() == QEvent::KeyPress;
+}
+item_view_controls::~item_view_controls() {
+	auto it = find(g_item_view_controls.begin(), g_item_view_controls.end(), this);
+	if (it != g_item_view_controls.end()) g_item_view_controls.erase(it);
+}
+void item_view_controls::schedule_refresh() {
+	// Index widgets are often added one row at a time while a view is being populated, so coalesce them into a single refresh once control returns to the event loop.
+	if (refresh_pending) return;
+	refresh_pending = true;
+	QMetaObject::invokeMethod(this, &item_view_controls::refresh, Qt::QueuedConnection);
+}
+void item_view_controls::refresh() {
+	refresh_pending = false;
+	if (view->selectionModel() != selection_model) {
+		if (selection_model) disconnect(selection_model, nullptr, this, nullptr);
+		selection_model = view->selectionModel();
+		if (selection_model) {
+			connect(selection_model, &QItemSelectionModel::currentChanged, this, &item_view_controls::refresh);
+			connect(selection_model, &QItemSelectionModel::selectionChanged, this, &item_view_controls::schedule_refresh);
+		}
+	}
+	QAbstractItemModel* model = view->model();
+	if (!model) return;
+	bool simplify = get_property_bool("simplify_lists");
+	QListWidget* list = filter_list? static_cast<QListWidget*>(view) : nullptr;
+	QModelIndex root = view->rootIndex(), current = view->currentIndex();
+	QWidget* tab_previous = view;
+	int rows = model->rowCount(root), columns = model->columnCount(root);
+	for (int row = 0; row < rows; row++) {
+		bool is_current = current.isValid() && current.row() == row && current.parent() == root && selection_model && selection_model->isRowSelected(row, root); // A row that only has keyboard focus, such as the first source when OBS starts with nothing selected, keeps its controls hidden.
+		for (int column = 0; column < columns; column++) {
+			QWidget* item_widget = view->indexWidget(model->index(row, column, root));
+			if (!item_widget || !item_widget->layout()) continue;
+			vector<QAbstractButton*> controls;
+			collect_item_controls(item_widget->layout(), controls);
+			if (controls.empty()) continue;
+			bool checkable_item = list && column == 0 && update_filter_item(this, list, list->item(row), controls, simplify);
+			for (QAbstractButton* control : controls) {
+				if (control->accessibleName().isEmpty() && control->property("class").toString().split(' ').contains("indicator-expand")) control->setAccessibleName(obs_module_text("group_collapse")); // The checkbox OBS puts before a group's visibility and lock checkboxes, checked while the group is collapsed.
+				bool visible = !simplify || (is_current && !checkable_item);
+				if (visible && control->property(HIDDEN_CONTROL_PROPERTY).toBool()) {
+					control->setProperty(HIDDEN_CONTROL_PROPERTY, false);
+					control->show();
+				} else if (!visible && control->isVisibleTo(item_widget)) {
+					control->setProperty(HIDDEN_CONTROL_PROPERTY, true);
+					control->hide();
+				}
+				if (!simplify || !visible) continue;
+				// Index widgets join the end of the window's focus chain when they are created, so without this their controls would be reached only after every other control in the window.
+				QWidget::setTabOrder(tab_previous, control);
+				tab_previous = control;
+			}
+		}
+	}
+}
+item_view_controls* item_view_controls::get(QAbstractItemView* view, bool create) {
+	for (item_view_controls* c : g_item_view_controls) {
+		if (c->view == view) return c;
+	}
+	return create? new item_view_controls(view) : nullptr;
+}
+void item_view_controls::refresh_all() {
+	for (item_view_controls* c : g_item_view_controls) c->refresh();
+}
+void item_view_controls::destroy_all() {
+	while (!g_item_view_controls.empty()) delete g_item_view_controls.back();
+}
+
+qt_event_filter::qt_event_filter(QObject* parent, bool debug) : QObject(parent), debug(debug), replaying_shift(false) {}
+bool qt_event_filter::handle_hotkey_edit_key(QWidget* edit, QEvent* event) {
+	// OBSHotkeyEdit records a lone press of shift as a binding, so pressing shift+tab to move backwards out of a hotkey field would replace that field's binding with shift. We hold the shift press back until we know what follows it. Tab means navigation, so the press is simply dropped. Any other key gets combined with shift by OBS regardless, because it reads the modifiers from that key's own event. Releasing shift by itself replays the held press, so binding shift alone still works.
+	if (replaying_shift) return false;
+	if (event->type() == QEvent::FocusOut) {
+		if (held_shift_widget == edit) {
+			held_shift_widget = nullptr;
+			held_shift_press.reset();
+		}
+		return false;
+	}
+	QKeyEvent* key = static_cast<QKeyEvent*>(event);
+	if (event->type() == QEvent::KeyPress) {
+		if (key->key() == Qt::Key_Shift && !(key->modifiers() & ~Qt::ShiftModifier)) {
+			if (!key->isAutoRepeat()) {
+				held_shift_widget = edit;
+				held_shift_press.reset(static_cast<QKeyEvent*>(key->clone()));
+			}
+			return true;
+		}
+		held_shift_widget = nullptr;
+		held_shift_press.reset();
+		return false;
+	}
+	if (key->key() == Qt::Key_Shift && !key->isAutoRepeat() && held_shift_widget == edit && held_shift_press) {
+		replaying_shift = true;
+		QCoreApplication::sendEvent(edit, held_shift_press.get());
+		replaying_shift = false;
+		held_shift_widget = nullptr;
+		held_shift_press.reset();
+	}
+	return false;
+}
 bool qt_event_filter::eventFilter(QObject* watched, QEvent* event) {
-	if (event->type() == QEvent::Timer) return false;
+	// This filter sees every event in the application, so each case does its cheapest checks first and most events fall straight through the switch.
+	QEvent::Type type = event->type();
+	if (type == QEvent::Timer) return false;
 	if (debug) {
 		speak(QDebug::toString(event).toStdString());
 		return false;
 	}
-	QWidget* widget = qobject_cast<QWidget*>(watched);
-	if (event->type() == QEvent::WindowActivate) {
-		QPushButton* btn = qobject_cast<QPushButton*>(widget);
-		if (btn && btn->isDefault()) g_last_default_button = btn;
-	} else if (event->type() == QEvent::Paint) {
-		// Todo: Find a better event that fires far less but still enough.
-		QDialog* dlg = qobject_cast<QDialog*>(widget);
-		if (dlg && dlg->objectName() == "OBSBasicFilters") fix_filters_dialog(dlg);
-	} else if (event->type() == QEvent::ParentChange) {
-		if (watched->objectName() == "PropertiesContainer") {
-			QFormLayout* layout = qobject_cast<QFormLayout*>(widget->layout());
-			if (!layout) return false;
-			fix_property_controls(layout);
+	switch (type) {
+		case QEvent::KeyPress:
+		case QEvent::KeyRelease:
+		case QEvent::FocusOut:
+			if (watched->isWidgetType() && watched->inherits("OBSHotkeyEdit")) return handle_hotkey_edit_key(static_cast<QWidget*>(watched), event);
+			break;
+		case QEvent::ChildAdded: {
+			// Item views parent the widgets they embed in their rows to their viewport.
+			if (!watched->isWidgetType() || !static_cast<QChildEvent*>(event)->child()->isWidgetType()) break;
+			QAbstractItemView* view = qobject_cast<QAbstractItemView*>(watched->parent());
+			if (view && view->viewport() == watched) item_view_controls::get(view, true)->schedule_refresh();
+			break;
 		}
+		case QEvent::ParentChange:
+			if (watched->isWidgetType() && watched->objectName() == "PropertiesContainer") fix_properties_view(static_cast<QWidget*>(watched));
+			break;
+		case QEvent::Polish:
+			if (watched->isWidgetType()) fix_polished_widget(static_cast<QWidget*>(watched));
+			break;
+		default:
+			break;
 	}
 	return false;
 }
@@ -220,4 +470,11 @@ void shutdown_interface() {
 	QCoreApplication* app = QCoreApplication::instance();
 	app->removeEventFilter(g_qt_filter);
 	delete g_qt_filter;
+	g_qt_filter = nullptr;
+	item_view_controls::destroy_all();
+}
+void refresh_interface_settings() {
+	QCoreApplication* app = QCoreApplication::instance();
+	if (!app || !g_qt_filter) return;
+	QMetaObject::invokeMethod(app, []() { item_view_controls::refresh_all(); }, Qt::QueuedConnection);
 }

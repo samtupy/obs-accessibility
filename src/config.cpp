@@ -83,8 +83,11 @@ void event_source_defaults(obs_data_t* settings) {
 	obs_data_set_default_bool(settings, "speech_interrupt", false);
 	obs_data_set_default_bool(settings, "sound", true);
 	obs_data_set_default_string(settings, "earcon_path", "");
+	obs_data_set_default_bool(settings, "simplify_lists", true);
 }
 void event_source_update(void* data, obs_data_t* settings) {
+	event_source_data* d = (event_source_data*)data;
+	if (d && d->global_events) refresh_interface_settings();
 }
 void event_source_save(void* data, obs_data_t* settings) {
 	// Remove any temporary variables only used for the UI.
@@ -101,6 +104,7 @@ obs_properties_t* event_source_getprops(void* data) {
 	if (d->global_events) {
 		obs_properties_add_bool(props, "speech", obs_module_text("props.speech"));
 		obs_properties_add_bool(props, "speech_interrupt", obs_module_text("props.speech_interrupt"));
+		obs_properties_add_bool(props, "simplify_lists", obs_module_text("props.simplify_lists"));
 	}
 	obs_properties_add_bool(props, "sound", obs_module_text("props.sound"));
 	obs_properties_add_path(props, "earcon_path", obs_module_text("props.earcon_path"), OBS_PATH_DIRECTORY, "", "");

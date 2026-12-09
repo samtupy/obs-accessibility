@@ -12,8 +12,10 @@ This plugin is currently only available for windows, I may add support for other
 
 * Comprehensive audio and speech event feedback system which can notify you about over 70 different events.
 * The vast mejority of widgets in all source or filter property dialogs are labeled.
-* Filters are named in the source filters list.
+* Filters are named in the source filters list, and each filter is a checkbox that can be enabled or disabled by pressing space.
+* Lists with checkboxes on every item, such as the sources list, only show the checkboxes of the focused item, placed directly after the list in the tab order.
 * Pressing a button in a source properties dialog no longer requires refocusing the window to regain keyboard navigation.
+* Shift+tab can be used to move backwards out of hotkey fields in the hotkey settings without binding shift, and the buttons next to each hotkey field are labeled.
 * Configurable hotkey pair to hide and unhide the OBS main window.
 
 ## building
@@ -79,7 +81,11 @@ This plugin automatically hooks into the QT Widgets event stream when it is inst
 
 Filters and Scenes are actually just types of sources, and all sources use a common API to display their properties. Without this plugin, almost all controls save checkboxes and buttons are unlabeled, but once the plugin is installed there will be labels for the vast mejority of control types in all source property dialogs. Previously if you pressed a button in a source properties dialog which caused it's widgets to redraw, the keyboard focus would be lost and you would need to leave and reenter the window sometimes twice to get it back. Once this plugin is installed, you will be automatically focused on the default button in the properties dialog if the widgets redraw and keyboard focus is lost.
 
-The filters dialog for sources was previously not showing any filter name labels to screen readers, including the filter list items and the enable/disable checkboxes. This plugin resolves that.
+The filters dialog for sources was previously not showing any filter name labels to screen readers, including the filter list items and the enable/disable checkboxes. This plugin resolves that, and goes on to turn each filter in the list into a checkbox, so you can arrow to a filter and press space to enable or disable it without a separate checkbox for every filter cluttering the tab order.
+
+Similarly the sources list normally contains a visibility and a lock checkbox for every source, all of which end up in the tab order after every other control in the main window. With this plugin installed, only the checkboxes for the source you are focused on are shown, and they come directly after the list in the tab order, so you can arrow to a source and press tab once to reach its controls. This applies to any list in OBS or other plugins that embeds controls in its items, and can be turned off in the accessibility settings if you share OBS with someone who prefers seeing every checkbox at once.
+
+In the hotkey settings, pressing shift+tab inside a hotkey field used to bind the shift key before moving focus, so moving backwards through the dialog would silently change your hotkeys. The plugin now holds a lone shift press back until it knows whether tab follows it. Pressing and releasing shift alone still binds shift as before. The icon only revert, clear, add and remove buttons next to each hotkey field are also labeled.
 
 ## Goals
 
@@ -89,7 +95,6 @@ Some of my future hopes for this plugin include:
 * Potentially look into making custom browser docks properly accessible.
 * Simple tone playback as well as sound files to make defining different audio per event a bit easier.
 * Many more template variables for event speech messages.
-* Possibly an optional way to hide source and filter visibility and lock checkboxes to be replaced with local hotkey bindings within the sources list.
 * Invisible interface allowing manipulation of sources and basic controls from any window.
 * Various hotkey registrations to report status information.
 * More efficient way of fixing QT dialogs that don't end up getting fixed in OBS itself, the event filter method we are using now can get a bit redundant.
