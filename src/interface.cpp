@@ -332,7 +332,7 @@ bool handle_mixer_tab(QWidget* focus, QKeyEvent* event) {
 void deselect_silently(QObject* watched, QFocusEvent* event) {
 	if (event->reason() == Qt::ActiveWindowFocusReason || event->reason() == Qt::PopupFocusReason) return;
 	QLineEdit* edit = qobject_cast<QLineEdit*>(watched);
-	if (!edit && (qobject_cast<QAbstractSpinBox*>(watched) || qobject_cast<QComboBox*>(watched))) edit = watched->findChild<QLineEdit*>(Qt::FindDirectChildrenOnly);
+	if (!edit && (qobject_cast<QAbstractSpinBox*>(watched) || qobject_cast<QComboBox*>(watched))) edit = watched->findChild<QLineEdit*>(QString(), Qt::FindDirectChildrenOnly);
 	if (!edit || !edit->hasSelectedText()) return;
 	QObject* control = nullptr;
 	for (QObject* child : edit->children()) if (child->inherits("QWidgetLineControl")) control = child;
