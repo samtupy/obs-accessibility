@@ -21,9 +21,11 @@
 #include <obs-module.h>
 #include <algorithm>
 #include <cstring>
+#include <map>
 #include <vector>
 #include <fmt/format.h>
 #include <QAbstractItemView>
+#include <QAccessible>
 #include <QApplication>
 #include <QCheckBox>
 #include <QDebug>
@@ -43,6 +45,8 @@
 #include <QPushButton>
 #include <QScrollArea>
 #include <QSpinBox>
+#include <QTreeWidget>
+#include <QTreeWidgetItemIterator>
 #include <QVBoxLayout>
 #include <QWidget>
 #include "audio.h" // get_audio_event_source()
@@ -346,6 +350,145 @@ void item_view_controls::destroy_all() {
 	while (!g_item_view_controls.empty()) delete g_item_view_controls.back();
 }
 
+// Hotkey settings tree. OBS lays out every hotkey in one long form with an edit field and four buttons per binding, so reaching a hotkey takes a huge number of tab presses. We put a tree of all hotkeys above that form, grouped into core hotkeys, scenes, sources and so on, and only show the form row of the hotkey selected in the tree.
+QFormLayout* get_hotkeys_layout(QWidget* page) {
+	QFormLayout* outer = page->findChild<QFormLayout*>("hotkeyFormLayout");
+	QWidget* container = outer && outer->count()? outer->itemAt(0)->widget() : nullptr;
+	return container? qobject_cast<QFormLayout*>(container->layout()) : nullptr;
+}
+const char* get_hotkey_category(const string& name) {
+	// OBS only gives each scene, source, output, encoder or service a name heading in the hotkey form, so look the name up to find which kind of object it is.
+	if (OBSSourceAutoRelease source = obs_get_source_by_name(name.c_str())) return obs_source_is_scene(source)? "hotkeys.scenes" : "hotkeys.sources";
+	if (OBSOutputAutoRelease output = obs_get_output_by_name(name.c_str())) return "hotkeys.outputs";
+	if (OBSEncoderAutoRelease encoder = obs_get_encoder_by_name(name.c_str())) return "hotkeys.encoders";
+	if (OBSServiceAutoRelease service = obs_get_service_by_name(name.c_str())) return "hotkeys.services";
+	return "hotkeys.other";
+}
+bool update_hotkey_item(QTreeWidgetItem* item, QFormLayout* layout, const QString& needle, const QString& key, QScrollArea* scroll) {
+	// Applies OBS's search filters to a tree item and shows the form row of the current hotkey. Returns whether the item matches, branches match when any hotkey under them does.
+	int row = item->data(0, Qt::UserRole).toInt();
+	bool match = false;
+	if (row < 0) {
+		for (int i = 0; i < item->childCount(); i++) match = update_hotkey_item(item->child(i), layout, needle, key, scroll) || match;
+	} else {
+		QLayoutItem* label = layout->itemAt(row, QFormLayout::LabelRole);
+		QLayoutItem* field = layout->itemAt(row, QFormLayout::FieldRole);
+		if (!label || !field || !label->widget() || !field->widget()) return false;
+		match = needle.isEmpty() || label->widget()->property("fullName").toString().toLower().contains(needle);
+		if (match && !key.isEmpty()) {
+			QList<QLineEdit*> edits = field->widget()->findChildren<QLineEdit*>();
+			match = any_of(edits.begin(), edits.end(), [&key](QLineEdit* edit) { return edit->text() == key; });
+		}
+		bool current = match && item == item->treeWidget()->currentItem();
+		label->widget()->setVisible(current);
+		field->widget()->setVisible(current);
+		if (current) {
+			QWidget* tab_previous = item->treeWidget();
+			for (QWidget* control : field->widget()->findChildren<QWidget*>()) {
+				if (!(control->focusPolicy() & Qt::TabFocus)) continue;
+				QWidget::setTabOrder(tab_previous, control);
+				tab_previous = control;
+			}
+			scroll->ensureWidgetVisible(field->widget());
+		}
+	}
+	if (item->isHidden() == match) item->setHidden(!match); // Every setHidden call relayouts the whole tree, which sends screen readers a model reset that swallows the announcement of the item just moved to.
+	return match;
+}
+void reset_tree_accessibility(QTreeWidget* tree, bool announce_expansion) {
+	// Qt's tree accessibility caches one object per visible row, and when rows are collapsed or hidden it re-files the objects of the vanished rows instead of dropping them, leaving stale objects where the rows below now sit. Screen readers then announce nothing for those rows, so clear the cache afterwards. Screen readers query the object behind an event only after receiving it, by which time the reset has replaced the object Qt reported as collapsed or expanded, so the current row is focused again for the fresh object, making screen readers read it along with its new collapsed or expanded state.
+	QMetaObject::invokeMethod(tree, [tree, announce_expansion]() {
+		QAccessibleTableModelChangeEvent reset(tree, QAccessibleTableModelChangeEvent::ModelReset);
+		QAccessible::updateAccessibility(&reset);
+		QAccessibleInterface* view = announce_expansion && tree->hasFocus()? QAccessible::queryAccessibleInterface(tree) : nullptr;
+		QAccessibleInterface* cell = view? view->focusChild() : nullptr;
+		if (!cell) return;
+		QAccessibleEvent event(cell, QAccessible::Focus);
+		QAccessible::updateAccessibility(&event);
+	}, Qt::QueuedConnection);
+}
+void update_hotkey_tree(QTreeWidget* tree, bool filter_changed) {
+	// Always runs queued after OBS's own search, overriding the row visibility it sets.
+	QWidget* page = tree->parentWidget();
+	QFormLayout* layout = get_hotkeys_layout(page);
+	QLineEdit* search = page->findChild<QLineEdit*>("hotkeyFilterSearch");
+	QLineEdit* key = page->findChild<QLineEdit*>("hotkeyFilterInput");
+	QScrollArea* scroll = page->findChild<QScrollArea*>("hotkeyScrollArea");
+	if (!layout || !search || !key || !scroll) return;
+	for (int row = 0; row < layout->rowCount(); row++) {
+		QLayoutItem* span = layout->itemAt(row, QFormLayout::SpanningRole);
+		if (span && span->widget()) span->widget()->hide(); // Name headings, the tree carries them instead.
+		else if (span && span->spacerItem()) span->spacerItem()->changeSize(0, 0);
+	}
+	layout->invalidate();
+	QString needle = search->text().toLower();
+	for (int i = 0; i < tree->topLevelItemCount(); i++) update_hotkey_item(tree->topLevelItem(i), layout, needle, key->text(), scroll);
+	if (!filter_changed) return;
+	if (!needle.isEmpty() || !key->text().isEmpty()) tree->expandAll(); // Also a relayout, so only when the filter changes rather than on every move.
+	if (!tree->currentItem() || tree->currentItem()->isHidden()) {
+		// A hidden current item leaves the tree with nothing to report when it receives focus, so move to the first matching hotkey, or failing that the first visible branch.
+		QTreeWidgetItem* first = nullptr;
+		for (QTreeWidgetItemIterator i(tree, QTreeWidgetItemIterator::NotHidden); *i; ++i) {
+			if (!first) first = *i;
+			if ((*i)->data(0, Qt::UserRole).toInt() < 0) continue;
+			first = *i;
+			break;
+		}
+		if (first) tree->setCurrentItem(first);
+	}
+	reset_tree_accessibility(tree, false);
+}
+void build_hotkey_tree(QWidget* page) {
+	QFormLayout* layout = get_hotkeys_layout(page);
+	QScrollArea* scroll = page->findChild<QScrollArea*>("hotkeyScrollArea");
+	QBoxLayout* page_layout = scroll? qobject_cast<QBoxLayout*>(scroll->parentWidget()->layout()) : nullptr;
+	if (!layout || !page_layout || !get_property_bool("simplify_lists")) return;
+	QTreeWidget* tree = page->findChild<QTreeWidget*>("obs_accessibility_hotkeys");
+	if (!tree) {
+		tree = new QTreeWidget(page);
+		tree->setObjectName("obs_accessibility_hotkeys");
+		tree->setAccessibleName(obs_module_text("hotkey_list"));
+		tree->setHeaderHidden(true);
+		page_layout->insertWidget(page_layout->indexOf(scroll), tree, 1);
+		if (QWidget* reset = page->findChild<QWidget*>("hotkeyFilterReset")) QWidget::setTabOrder(reset, tree);
+		QObject::connect(tree, &QTreeWidget::itemCollapsed, tree, [tree]() { reset_tree_accessibility(tree, true); });
+		QObject::connect(tree, &QTreeWidget::itemExpanded, tree, [tree]() { reset_tree_accessibility(tree, true); });
+		QObject::connect(tree, &QTreeWidget::currentItemChanged, tree, [tree]() { QMetaObject::invokeMethod(tree, [tree]() { update_hotkey_tree(tree, false); }, Qt::QueuedConnection); });
+		for (const char* name : {"hotkeyFilterSearch", "hotkeyFilterInput"}) {
+			if (QLineEdit* edit = page->findChild<QLineEdit*>(name)) QObject::connect(edit, &QLineEdit::textChanged, tree, [tree]() { QMetaObject::invokeMethod(tree, [tree]() { update_hotkey_tree(tree, true); }, Qt::QueuedConnection); });
+		}
+	}
+	tree->clear();
+	map<string, QTreeWidgetItem*> roots;
+	auto add_item = [](QTreeWidgetItem* parent, const QString& text, int row) {
+		QTreeWidgetItem* item = new QTreeWidgetItem(parent, {text});
+		item->setData(0, Qt::UserRole, row);
+		return item;
+	};
+	auto get_root = [&](const char* category) {
+		QTreeWidgetItem*& root = roots[category];
+		if (!root) {
+			root = new QTreeWidgetItem(tree, {obs_module_text(category)});
+			root->setData(0, Qt::UserRole, -1);
+		}
+		return root;
+	};
+	QTreeWidgetItem* parent = nullptr; // OBS's own hotkeys come first and have no heading, every later hotkey sits under a heading naming its scene, source, output and so on.
+	for (int row = 0; row < layout->rowCount(); row++) {
+		QLayoutItem* span = layout->itemAt(row, QFormLayout::SpanningRole);
+		if (QLabel* heading = span? qobject_cast<QLabel*>(span->widget()) : nullptr) {
+			QString name = heading->toolTip().isEmpty()? heading->text() : heading->toolTip(); // OBS truncates long names and moves the full one to the tooltip.
+			parent = add_item(get_root(get_hotkey_category(name.toStdString())), name, -1);
+			continue;
+		}
+		QLayoutItem* label = layout->itemAt(row, QFormLayout::LabelRole);
+		if (!label || !label->widget()) continue;
+		add_item(parent? parent : get_root("hotkeys.core"), label->widget()->property("fullName").toString(), row);
+	}
+	tree->setCurrentItem(tree->topLevelItem(0));
+	update_hotkey_tree(tree, true);
+}
+
 qt_event_filter::qt_event_filter(QObject* parent, bool debug) : QObject(parent), debug(debug), replaying_shift(false) {}
 bool qt_event_filter::handle_hotkey_edit_key(QWidget* edit, QEvent* event) {
 	// OBSHotkeyEdit records a lone press of shift as a binding, so pressing shift+tab to move backwards out of a hotkey field would replace that field's binding with shift. We hold the shift press back until we know what follows it. Tab means navigation, so the press is simply dropped. Any other key gets combined with shift by OBS regardless, because it reads the modifiers from that key's own event. Releasing shift by itself replays the held press, so binding shift alone still works.
@@ -401,7 +544,14 @@ bool qt_event_filter::eventFilter(QObject* watched, QEvent* event) {
 			break;
 		}
 		case QEvent::ParentChange:
-			if (watched->isWidgetType() && watched->objectName() == "PropertiesContainer") fix_properties_view(static_cast<QWidget*>(watched));
+			if (!watched->isWidgetType()) break;
+			if (watched->objectName() == "PropertiesContainer") fix_properties_view(static_cast<QWidget*>(watched));
+			else if (watched->parent() && watched->parent()->objectName() == "hotkeyScrollFrame") {
+				// OBS adds a freshly built container holding every hotkey row here each time it (re)loads the hotkey settings, and only fills it afterwards.
+				QWidget* page = static_cast<QWidget*>(watched);
+				while (page && page->objectName() != "hotkeyPage") page = page->parentWidget();
+				if (page) QMetaObject::invokeMethod(page, [page]() { build_hotkey_tree(page); }, Qt::QueuedConnection);
+			}
 			break;
 		case QEvent::Polish:
 			if (watched->isWidgetType()) fix_polished_widget(static_cast<QWidget*>(watched));

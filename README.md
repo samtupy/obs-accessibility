@@ -15,6 +15,7 @@ This plugin is currently only available for windows, I may add support for other
 * Filters are named in the source filters list, and each filter is a checkbox that can be enabled or disabled by pressing space.
 * Lists with checkboxes on every item, such as the sources list, only show the checkboxes of the focused item, placed directly after the list in the tab order.
 * Pressing a button in a source properties dialog no longer requires refocusing the window to regain keyboard navigation.
+* The hotkey settings show a tree of every hotkey grouped into core, scene, source and output hotkeys, and only the fields for the hotkey selected in that tree, instead of a field and four buttons for every hotkey at once.
 * Shift+tab can be used to move backwards out of hotkey fields in the hotkey settings without binding shift, and the buttons next to each hotkey field are labeled.
 * Configurable hotkey pair to hide and unhide the OBS main window.
 
@@ -85,12 +86,13 @@ The filters dialog for sources was previously not showing any filter name labels
 
 Similarly the sources list normally contains a visibility and a lock checkbox for every source, all of which end up in the tab order after every other control in the main window. With this plugin installed, only the checkboxes for the source you are focused on are shown, and they come directly after the list in the tab order, so you can arrow to a source and press tab once to reach its controls. This applies to any list in OBS or other plugins that embeds controls in its items, and can be turned off in the accessibility settings if you share OBS with someone who prefers seeing every checkbox at once.
 
+The hotkey settings are reorganized the same way. A tree of every hotkey sits above the hotkey fields, with OBS's own hotkeys under Core and the rest grouped under Scenes, Sources, Outputs and so on by the scene, source or output they belong to. Only the fields for the hotkey selected in the tree are shown, directly after the tree in the tab order. The search box and key filter at the top of the page filter the tree, hiding any branch with no matching hotkeys. This too is controlled by the list setting in the accessibility settings, and takes effect the next time the hotkey settings are opened.
+
 In the hotkey settings, pressing shift+tab inside a hotkey field used to bind the shift key before moving focus, so moving backwards through the dialog would silently change your hotkeys. The plugin now holds a lone shift press back until it knows whether tab follows it. Pressing and releasing shift alone still binds shift as before. The icon only revert, clear, add and remove buttons next to each hotkey field are also labeled.
 
 ## Goals
 
 Some of my future hopes for this plugin include:
-* Either fixes to the existing hotkey settings panel, or a custom one.
 * Volume meter events, allowing sound or speech notifications when volume of incoming audio changes.
 * Potentially look into making custom browser docks properly accessible.
 * Simple tone playback as well as sound files to make defining different audio per event a bit easier.
