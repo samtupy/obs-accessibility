@@ -23,7 +23,6 @@
 #include <cstring>
 #include <map>
 #include <vector>
-#include <fmt/format.h>
 #include <QAbstractItemView>
 #include <QAccessible>
 #include <QApplication>
@@ -56,7 +55,6 @@
 #include "text.h"
 
 using namespace std;
-using namespace fmt;
 
 // This file contains all code pertaining strictly to the UI, whether that be adding/handling menu items, dealing with hotkeys, calling into qt or anything similar.
 

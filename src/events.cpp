@@ -39,7 +39,6 @@
 #include "text.h"
 
 using namespace std;
-using namespace fmt;
 
 unordered_map<obs_frontend_event, event_type*> g_frontend_event_types;
 unordered_map<string, event_type*> g_event_types;
@@ -49,7 +48,7 @@ event_type::event_type(obs_frontend_event event, const std::string& id) : id(id)
 }
 event_type::event_type(const std::string& declaration, bool coalesce) : has_event(false), coalesce_default(coalesce) {
 	decl_info info = {};
-	if (!parse_decl_string(&info, declaration.c_str())) throw runtime_error(format("invalid signal declaration {}", declaration));
+	if (!parse_decl_string(&info, declaration.c_str())) throw runtime_error(fmt::format("invalid signal declaration {}", declaration));
 	id = info.name;
 	for (size_t i = 0; i < info.params.num; i++) {
 		params.push_back({info.params.array[i].name, info.params.array[i].type});
@@ -74,11 +73,11 @@ bool event_type::can_coalesce() const { return !has_event && primary_data == "so
 bool event_type::is_frontend_event() const { return has_event; }
 bool event_type::is_signal() const { return !has_event; }
 obs_frontend_event event_type::get_frontend_event() const {
-	if (!has_event) throw runtime_error(format("{} is not a frontend event", id));
+	if (!has_event) throw runtime_error(fmt::format("{} is not a frontend event", id));
 	return event;
 }
 string event_type::get_primary_data() const {
-	if (has_event) throw runtime_error(format("{} is not a signal", id));
+	if (has_event) throw runtime_error(fmt::format("{} is not a signal", id));
 	return primary_data;
 }
 const vector<event_param>& event_type::get_params() const { return params; }
